@@ -16,7 +16,9 @@ problems that are tolerable for one name at a time but not for thousands:
    `strong="true"` to `primary_name`, overwriting the previous one, and never adds
    the overwritten names to `aliases`. In the EU Financial Sanctions File almost
    every name variant is `strong="true"`, so for multi-name entities only the
-   *last* name survives. Spellings of sanctioned names are silently never screened.
+   *last* name survives. Measured on the live feed (2026-12-10): **6 443 names
+   kept out of 31 260** (5 666 of 6 443 entries lost names), and **1 752** kept
+   primaries were in a non-Latin script, unreachable from a Latin-script query.
 2. **Stage A recall gap.** ADR 0003 pre-filters candidates with
    `similarity(primary_name, q) > 0.3` and does not consider aliases. Once (1) is
    fixed, many entries are reachable only through an alias, so the gap widens.
@@ -38,8 +40,11 @@ cheap.
 ## Decision
 
 ### Ingestion (EU parser fix)
-- The **first** `strong="true"` name becomes `primary_name`. If there is no strong
-  name, the first name is used (unchanged behaviour).
+- **Every name is kept and matched.** `primary_name` is only the label shown to
+  reviewers: the first strong name with `nameLanguage="EN"`, else the first
+  strong name with no language, else the first strong name, else the first name.
+  (In the live feed of 2026-12-10, 6 396 of 6 443 entries have a strong EN or
+  unmarked name.)
 - **Every other name — strong or weak — is stored in `aliases`**, de-duplicated,
   order preserved.
 - When `wholeName` is empty the name is composed from `firstName`, `middleName`
@@ -65,20 +70,27 @@ cheap.
 - `composite = (JaroWinkler.similarity(q, n) + fuzz.token_sort_ratio(q, n) / 100) / 2`
   on normalised strings, maximised over an entry's names.
 - Threshold: **`settings.screening_threshold = 0.85` — unchanged.**
-- An exact normalised-name match scores 1.0 (as before). It is served from a
-  dictionary lookup as a fast path; the composite of identical strings is also
-  1.0, so this changes speed, not results.
+- An exact normalised-name match scores 1.0, as before (the composite of two
+  identical strings is exactly 1.0, so no separate exact-match stage is needed).
 
-### Lossless pre-filter (derived, not tunable)
-- Both components lie in [0, 1]. If `JaroWinkler < 2·t − 1` then
-  `composite < ((2·t − 1) + 1) / 2 = t`. So any pair with composite ≥ `t` has
-  JaroWinkler ≥ `2·t − 1` (**0.70** at `t = 0.85`).
-- The engine computes JaroWinkler for all names with
-  `rapidfuzz.process.cdist(..., score_cutoff=2·t − 1, workers=-1)` and computes
-  `token_sort_ratio` only for the survivors.
-- This cut-off is **computed from the threshold**. It is not a separate
-  setting and must never be configured independently. It cannot drop a match
-  the formula would keep; a property test enforces this.
+### Vectorised evaluation (new dependency: numpy)
+- `token_sort_ratio(a, b)` is by definition `ratio` on the token-sorted strings.
+  The index stores each name's token-sorted form once, so both components are
+  computed for **every** (query, name) pair with
+  `rapidfuzz.process.cdist(..., dtype=float64, workers=-1)`, in query chunks to
+  bound memory.
+- The resulting composite is **bit-identical** to the per-pair Python formula
+  (verified: max absolute difference 0.0 over 40 000 names; `token_sort_ratio`
+  equals `ratio` on pre-sorted strings for 200 000 random pairs). Tests enforce
+  this against a reference implementation of the v1 scorer.
+- `cdist` returns numpy arrays, so **`numpy` becomes a production dependency**.
+- Benchmark (16 cores, 40 000 synthetic names): **~1.3 ms per query**, about
+  13 s for 10 000 rows. The no-numpy alternative (`process.extract` per query)
+  measured ~6.7 ms per query and could only report a lower bound for
+  `best_score`.
+- An earlier draft of this ADR proposed a JaroWinkler pre-filter at `2·t − 1`.
+  Full evaluation is fast enough and makes every score exact, so **there is no
+  pre-filter** and no derived cut-off of any kind.
 
 ### Results
 - **All** entries whose best name scores ≥ threshold are returned, ranked by
@@ -118,9 +130,11 @@ cheap.
 - Reviewers see every candidate match, not just the top one.
 - Bulk screening becomes practical: one in-memory pass instead of one SQL scan
   per row; scoring is vectorised and multi-core.
+- `best_score` is exact for every screening, giving reliable near-miss data.
 - Near-miss scores are recorded, enabling evidence-based threshold work.
 
 **Negative / accepted trade-offs**
+- New production dependency: `numpy` (required by `rapidfuzz.process.cdist`).
 - **Results change** for some inputs: more `POTENTIAL_MATCH` outcomes (more
   names screened) and multiple hits per screening. This is the intended effect of
   fixing a recall bug, but alert volume will rise; the evaluation harness

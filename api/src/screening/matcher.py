@@ -1,17 +1,36 @@
 """
-Name normalisation and two-stage matching engine.
+Name normalisation and the in-memory matching engine (ADR 0004).
 
-Stage 1 — Exact match: normalised query == normalised primary_name or any alias.
-Stage 2 — Fuzzy composite: JaroWinkler + token_sort_ratio average, threshold
-configurable.
+Scoring (unchanged from ADR 0003):
+    composite = (JaroWinkler.similarity(q, n) + token_sort_ratio(q, n) / 100) / 2
+over normalised strings, maximised across an entry's primary name and aliases.
+Every entry whose best composite is >= threshold is a hit.
+
+Evaluation is vectorised with rapidfuzz.process.cdist. token_sort_ratio(a, b) is
+by definition fuzz.ratio on the token-sorted strings, so the index stores each
+name's sorted form once and scores every (query, name) pair exactly — the
+result is bit-identical to calling `composite_score` per pair.
+
+This module is pure: no database access, no settings. Callers pass the threshold.
 """
 
 import re
+import uuid
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 
-from rapidfuzz import fuzz
+import numpy as np
+import numpy.typing as npt
+from rapidfuzz import fuzz, process
 from rapidfuzz.distance import JaroWinkler
 
-from src.ingestion.models import SanctionEntry
+from src.screening.models import MatchedNameKind
+
+ENGINE_VERSION = "2.0.0"
+
+# Queries scored per cdist call. Each call allocates a few float64 matrices of
+# shape (chunk, n_names); 100 x 40k names is ~32 MB per matrix.
+_QUERY_CHUNK = 100
 
 
 def normalise(name: str) -> str:
@@ -21,41 +40,177 @@ def normalise(name: str) -> str:
     return re.sub(r"\s+", " ", stripped).strip()
 
 
-def _composite_score(query: str, candidate: str) -> float:
+def _sort_tokens(normalised: str) -> str:
+    return " ".join(sorted(normalised.split()))
+
+
+def composite_score(query: str, candidate: str) -> float:
+    """Reference per-pair scorer; the vectorised path must agree with it exactly."""
     jaro = JaroWinkler.similarity(query, candidate)
     tsort = fuzz.token_sort_ratio(query, candidate) / 100.0
     return (jaro + tsort) / 2.0
 
 
-def find_top_match(
-    normalised_query: str,
-    candidates: list[SanctionEntry],
-    threshold: float = 0.85,
-) -> tuple[SanctionEntry | None, float]:
+@dataclass(frozen=True)
+class IndexedEntry:
+    """The list-entry fields a hit needs, copied out of the ORM row."""
+
+    entry_id: uuid.UUID
+    source_list: str
+    external_id: str
+    entity_type: str
+    primary_name: str
+
+
+@dataclass(frozen=True)
+class Hit:
+    entry: IndexedEntry
+    score: float
+    matched_name: str  # original (un-normalised) list name that scored best
+    matched_name_kind: MatchedNameKind
+
+
+@dataclass(frozen=True)
+class MatchOutcome:
+    hits: list[Hit]  # ranked: score desc, then source_list, external_id
+    best_score: float  # highest composite seen, even below threshold
+
+
+class NameIndex:
     """
-    Find the best-matching SanctionEntry from the candidate list.
+    Immutable in-memory index of every list name, normalised once.
 
-    Returns (entry, score) for the top scorer above `threshold`,
-    or (None, 0.0) if no candidate clears the threshold.
+    Names are stored contiguously per entry (primary first), so per-entry maxima
+    are a single `np.maximum.reduceat` over the name axis.
     """
-    # Stage 1: exact match
-    for entry in candidates:
-        names = [normalise(entry.primary_name)] + [normalise(a) for a in entry.aliases]
-        if normalised_query in names:
-            return entry, 1.0
 
-    # Stage 2: fuzzy composite
-    best_entry: SanctionEntry | None = None
-    best_score = 0.0
+    def __init__(
+        self,
+        entries: Sequence[tuple[IndexedEntry, Sequence[str]]],
+        list_sync_ids: dict[str, uuid.UUID] | None = None,
+    ) -> None:
+        """
+        `entries` pairs each entry with its names: primary name first, then
+        aliases. Names that normalise to the same string are de-duplicated
+        (the first occurrence wins, so the primary name keeps PRIMARY).
+        """
+        self.list_sync_ids: dict[str, uuid.UUID] = dict(list_sync_ids or {})
+        self.entries: list[IndexedEntry] = []
+        self._original: list[str] = []
+        self._kind: list[MatchedNameKind] = []
+        self._norm: list[str] = []
+        self._sorted: list[str] = []
+        starts: list[int] = []
 
-    for entry in candidates:
-        names = [normalise(entry.primary_name)] + [normalise(a) for a in entry.aliases]
-        entry_score = max(_composite_score(normalised_query, n) for n in names)
-        if entry_score > best_score:
-            best_score = entry_score
-            best_entry = entry
+        for entry, names in entries:
+            seen: set[str] = set()
+            first = len(self._norm)
+            for position, original in enumerate(names):
+                norm = normalise(original)
+                if not norm or norm in seen:
+                    continue
+                seen.add(norm)
+                self._original.append(original)
+                self._kind.append(
+                    MatchedNameKind.PRIMARY if position == 0 else MatchedNameKind.ALIAS
+                )
+                self._norm.append(norm)
+                self._sorted.append(_sort_tokens(norm))
+            if len(self._norm) > first:  # skip entries with no usable name
+                starts.append(first)
+                self.entries.append(entry)
 
-    if best_score >= threshold:
-        return best_entry, best_score
+        self._starts = np.asarray(starts, dtype=np.intp)
 
-    return None, 0.0
+    @classmethod
+    def from_rows(
+        cls,
+        rows: Iterable[tuple[IndexedEntry, str, Sequence[str]]],
+        list_sync_ids: dict[str, uuid.UUID] | None = None,
+    ) -> "NameIndex":
+        """Build from (entry, primary_name, aliases) triples."""
+        return cls(
+            [(entry, [primary, *aliases]) for entry, primary, aliases in rows],
+            list_sync_ids,
+        )
+
+    @property
+    def entry_count(self) -> int:
+        return len(self.entries)
+
+    @property
+    def name_count(self) -> int:
+        return len(self._norm)
+
+    def match(self, normalised_query: str, threshold: float) -> MatchOutcome:
+        return self.match_many([normalised_query], threshold)[0]
+
+    def match_many(
+        self, normalised_queries: Sequence[str], threshold: float
+    ) -> list[MatchOutcome]:
+        """
+        Score every query against every indexed name.
+
+        CPU-bound and GIL-releasing; call via asyncio.to_thread from async code.
+        """
+        if not self._norm:
+            return [MatchOutcome(hits=[], best_score=0.0) for _ in normalised_queries]
+
+        outcomes: list[MatchOutcome] = []
+        for i in range(0, len(normalised_queries), _QUERY_CHUNK):
+            chunk = normalised_queries[i : i + _QUERY_CHUNK]
+            composite = self._composite_matrix(chunk)
+            # Per-entry best score: max over each entry's contiguous name block
+            entry_scores = np.maximum.reduceat(composite, self._starts, axis=1)
+            for row in range(len(chunk)):
+                outcomes.append(
+                    self._outcome(composite[row], entry_scores[row], threshold)
+                )
+        return outcomes
+
+    def _composite_matrix(self, queries: Sequence[str]) -> npt.NDArray[np.float64]:
+        jaro = process.cdist(
+            queries,
+            self._norm,
+            scorer=JaroWinkler.similarity,
+            dtype=np.float64,
+            workers=-1,
+        )
+        tsort = process.cdist(
+            [_sort_tokens(q) for q in queries],
+            self._sorted,
+            scorer=fuzz.ratio,
+            dtype=np.float64,
+            workers=-1,
+        )
+        # Same operation order as composite_score -> identical float results
+        result: npt.NDArray[np.float64] = (jaro + tsort / 100.0) / 2.0
+        return result
+
+    def _outcome(
+        self,
+        name_scores: npt.NDArray[np.float64],
+        entry_scores: npt.NDArray[np.float64],
+        threshold: float,
+    ) -> MatchOutcome:
+        best_score = float(entry_scores.max())
+        hits: list[Hit] = []
+        for e in np.flatnonzero(entry_scores >= threshold):
+            start = int(self._starts[e])
+            end = (
+                int(self._starts[e + 1])
+                if e + 1 < len(self._starts)
+                else self.name_count
+            )
+            # argmax returns the first maximum, so ties prefer the primary name
+            best = start + int(np.argmax(name_scores[start:end]))
+            hits.append(
+                Hit(
+                    entry=self.entries[e],
+                    score=float(entry_scores[e]),
+                    matched_name=self._original[best],
+                    matched_name_kind=self._kind[best],
+                )
+            )
+        hits.sort(key=lambda h: (-h.score, h.entry.source_list, h.entry.external_id))
+        return MatchOutcome(hits=hits, best_score=best_score)

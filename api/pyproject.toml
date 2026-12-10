@@ -18,6 +18,8 @@ dependencies = [
     "rapidfuzz>=3.9",
     # Async HTTP client — used for downloading EU/UN sanctions XML feeds
     "httpx>=0.27",
+    # Required by rapidfuzz.process.cdist for vectorised scoring (ADR 0004)
+    "numpy>=2.0",
 ]
 
 [tool.uv]
