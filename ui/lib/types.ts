@@ -5,6 +5,36 @@
 export interface ScreenEntityRequest {
   external_id: string;
   name: string;
+  /** Optional secondary identifiers, compared with each hit (ADR 0008). */
+  date_of_birth?: string;
+  country?: string;
+  entity_type?: "PERSON" | "ENTITY";
+}
+
+/** What the list says about an entry (ADR 0008). */
+export interface ListDetails {
+  /** Public reference, e.g. EU.320.35 or QDi.014. */
+  reference_number: string | null;
+  /** As listed: "1957-01-01", "c. 1963", "1960–1962". */
+  birth_dates: string[];
+  /** ISO alpha-2 codes. */
+  nationalities: string[];
+  /** Birth place / address countries, ISO alpha-2. */
+  countries: string[];
+}
+
+export type CheckResult = "MATCH" | "PARTIAL" | "MISMATCH" | "UNKNOWN";
+
+export interface EvidenceCheck {
+  result: CheckResult;
+  detail: string;
+}
+
+/** File vs list. Informs review; never changes the result. */
+export interface Evidence {
+  date_of_birth: EvidenceCheck;
+  country: EvidenceCheck;
+  entity_type: EvidenceCheck;
 }
 
 export interface MatchedEntry {
@@ -21,6 +51,8 @@ export interface MatchedEntry {
   /** The list name (primary or alias) that scored best. */
   matched_name: string;
   matched_name_kind: "PRIMARY" | "ALIAS";
+  list_details: ListDetails;
+  evidence: Evidence;
 }
 
 export interface ScreenEntityResponse {
@@ -224,6 +256,8 @@ export interface BatchHit {
   list_external_id: string;
   entity_type: string;
   primary_name: string;
+  list_details: ListDetails;
+  evidence: Evidence;
   review_status: ReviewStatus;
   /** The decision in force on this hit. */
   latest_decision: DecisionRecord | null;

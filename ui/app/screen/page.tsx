@@ -29,11 +29,16 @@ import {
 } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { PriorDecisionNote } from "@/components/review/decision-summary";
+import { EvidenceChips, EvidenceDetails } from "@/components/review/evidence";
 import { ReviewPanel } from "@/components/review/review-panel";
 
 const schema = z.object({
   external_id: z.string().min(1, "External ID is required"),
   name: z.string().min(2, "Name must be at least 2 characters"),
+  // Optional: compared with each hit as evidence (ADR 0008)
+  date_of_birth: z.string().trim().max(40, "Use 40 characters or fewer"),
+  country: z.string().trim().max(100, "Use 100 characters or fewer"),
+  entity_type: z.enum(["", "PERSON", "ENTITY"]),
 });
 
 type FormValues = z.infer<typeof schema>;
@@ -41,11 +46,24 @@ type FormValues = z.infer<typeof schema>;
 export default function ScreenPage() {
   const form = useForm<FormValues>({
     resolver: zodResolver(schema),
-    defaultValues: { external_id: "", name: "" },
+    defaultValues: {
+      external_id: "",
+      name: "",
+      date_of_birth: "",
+      country: "",
+      entity_type: "",
+    },
   });
 
   const mutation = useMutation({
-    mutationFn: (values: FormValues) => screenEntity(values),
+    mutationFn: (values: FormValues) =>
+      screenEntity({
+        external_id: values.external_id,
+        name: values.name,
+        date_of_birth: values.date_of_birth || undefined,
+        country: values.country || undefined,
+        entity_type: values.entity_type || undefined,
+      }),
   });
 
   function onSubmit(values: FormValues) {
@@ -99,6 +117,57 @@ export default function ScreenPage() {
                   </FormItem>
                 )}
               />
+              <p className="pt-2 text-xs text-slate-500">
+                Optional — shown next to each potential match to help review:
+              </p>
+              <div className="grid grid-cols-3 gap-3">
+                <FormField
+                  control={form.control}
+                  name="date_of_birth"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Date of birth</FormLabel>
+                      <FormControl>
+                        <Input placeholder="17.05.1980" {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="country"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Country</FormLabel>
+                      <FormControl>
+                        <Input placeholder="RO or România" {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="entity_type"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Type</FormLabel>
+                      <FormControl>
+                        <select
+                          className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                          {...field}
+                        >
+                          <option value="">Not given</option>
+                          <option value="PERSON">Person</option>
+                          <option value="ENTITY">Company</option>
+                        </select>
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </div>
               <Button type="submit" disabled={mutation.isPending}>
                 {mutation.isPending ? "Screening…" : "Screen"}
               </Button>
@@ -181,11 +250,14 @@ function HitCard({ hit }: { hit: MatchedEntry }) {
         </p>
       )}
       <p className="text-xs text-amber-700">
-        {hit.source_list} list &middot; reference {hit.external_id} &middot;{" "}
+        {hit.source_list} list &middot; reference{" "}
+        {hit.list_details.reference_number ?? hit.external_id} &middot;{" "}
         {hit.entity_type.toLowerCase()}
       </p>
+      <EvidenceChips evidence={hit.evidence} />
       {reviewing ? (
-        <div className="mt-2 rounded-md border bg-white p-3">
+        <div className="mt-2 space-y-3 rounded-md border bg-white p-3">
+          <EvidenceDetails details={hit.list_details} evidence={hit.evidence} />
           <ReviewPanel hitId={hit.hit_id} prior={hit.prior_decision} />
         </div>
       ) : (

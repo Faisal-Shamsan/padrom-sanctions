@@ -7,6 +7,7 @@ import { batchExportUrl, getBatchRows } from "@/lib/api";
 import type { BatchDetail, ReviewFilter } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { EvidenceChips, EvidenceDetails } from "@/components/review/evidence";
 import { ReviewPanel } from "@/components/review/review-panel";
 import { ReviewStatusBadge } from "@/components/review/review-status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -201,7 +202,11 @@ export function BatchResults({ batch }: { batch: BatchDetail }) {
                         </p>
                       </TableCell>
                       <TableCell className="text-slate-500">
-                        {hit.source_list} · {hit.list_external_id}
+                        {hit.source_list} ·{" "}
+                        {hit.list_details.reference_number ?? hit.list_external_id}
+                        <div className="mt-1">
+                          <EvidenceChips evidence={hit.evidence} />
+                        </div>
                       </TableCell>
                       <TableCell className="text-right">
                         {Math.round(hit.score * 100)}%
@@ -229,7 +234,11 @@ export function BatchResults({ batch }: { batch: BatchDetail }) {
                     {openHit === hit.hit_id && (
                       <TableRow className="bg-slate-50 hover:bg-slate-50">
                         <TableCell colSpan={COLUMNS} className="p-4">
-                          <div className="max-w-2xl">
+                          <div className="max-w-2xl space-y-3">
+                            <EvidenceDetails
+                              details={hit.list_details}
+                              evidence={hit.evidence}
+                            />
                             <ReviewPanel
                               hitId={hit.hit_id}
                               prior={hit.prior_decision}
