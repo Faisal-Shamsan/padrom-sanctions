@@ -92,8 +92,11 @@ cheap.
 ### Stage A removed
 - The SQL `similarity() > 0.3` pre-filter is **removed**. Under CLAUDE.md rule 2
   this counts as a change to a matching threshold, which is why it is recorded
-  here before implementation. The trigram index is left in place for now (no
-  migration churn); it may be dropped in a later clean-up.
+  here before implementation. The GIN trigram index
+  `ix_sanction_entry_primary_name_trgm` is **dropped**: nothing uses it (the
+  `similarity()` call never could), and it was never declared on the model, so
+  every autogenerate tried to drop it anyway. The `pg_trgm` extension is left
+  installed.
 
 ### Execution
 - CPU-bound scoring runs via `asyncio.to_thread`. The scoring code never touches

@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Index, Text, UniqueConstraint, func
+from sqlalchemy import DateTime, Index, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -31,3 +31,22 @@ class SanctionEntry(Base):
         UniqueConstraint("source_list", "external_id"),
         Index("ix_sanction_entry_aliases_gin", "aliases", postgresql_using="gin"),
     )
+
+
+class ListSync(Base):
+    """One row per list per successful sync: the list version (ADR 0006)."""
+
+    __tablename__ = "list_sync"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        server_default=func.gen_random_uuid(),
+    )
+    source_list: Mapped[str] = mapped_column(String(10), index=True)
+    synced_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+    )
+    entry_count: Mapped[int] = mapped_column(Integer)
+    content_sha256: Mapped[str] = mapped_column(String(64))

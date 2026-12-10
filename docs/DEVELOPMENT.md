@@ -62,6 +62,13 @@ uv run pytest tests/ -v
 
 Tests use **testcontainers** — Docker must be running. No separate Postgres needed.
 
+Without Docker, point the suite at any throwaway Postgres 16 database (it needs the
+`pg_trgm` extension available; all test data is rolled back):
+
+```bash
+TEST_DATABASE_URL=postgresql+asyncpg://user@localhost:5432/padrom_test uv run pytest tests/
+```
+
 ## Linting & formatting
 
 ```bash
