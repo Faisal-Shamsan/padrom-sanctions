@@ -45,22 +45,59 @@ producing many alerts at once, both become essential.
 
 ### Review decisions — `hit_decision` (Phase 2)
 - **Append-only**: a new decision row supersedes the previous one; nothing is
-  updated or deleted. Fields: `hit_id`, `decision` (`FALSE_POSITIVE`,
+  updated or deleted. This is enforced in the database by a trigger that
+  rejects `UPDATE` and `DELETE` on `hit_decision`, not only by application code.
+  Fields: `hit_id`, `decision` (`FALSE_POSITIVE`,
   `TRUE_MATCH`, `NEEDS_INFO`), `reason_code` (`DIFFERENT_DOB`,
   `DIFFERENT_NATIONALITY`, `PERSON_VS_ENTITY`, `COMMON_NAME`, `OTHER`),
   `comment`, `decided_by`, `decided_at`.
 - `decided_by` is a self-declared reviewer name until authentication exists; the
   UI labels it as such.
+- Validation: `FALSE_POSITIVE` requires a `reason_code` (reason codes apply to
+  false positives only); `OTHER`, `TRUE_MATCH` and `NEEDS_INFO` require a comment
+  explaining the decision.
+- `decided_at` uses `clock_timestamp()` so several decisions in one transaction
+  are still strictly ordered.
+- API: `POST /v1/review/hits/{hit_id}/decisions` and
+  `GET /v1/review/hits/{hit_id}/decisions` (full history). Single and batch hits
+  are reviewed the same way.
 
 ### Previously-cleared suppression on rescreening (Phase 2)
 - A new hit is labelled **previously cleared** when a `FALSE_POSITIVE` decision
   exists for the same counterparty key (record id + hash of the screened
   attributes) **and** the same list entry (`source_list`, `list_external_id`) with
   unchanged list content.
+- Identity of the counterparty, stored on `screening_log`:
+  - `subject_key` — the record id from the file (batch) or `external_id` (single
+    screening). Batch rows **without** a mapped record id get `NULL` and never
+    inherit a decision: a row number is not a stable identity.
+  - `subject_hash` — SHA-256 of the normalised screened attributes (name, date of
+    birth, national id, country, entity type), so any change to them re-alerts.
+- Identity of the list content: `sanction_entry.content_sha256` (SHA-256 of the
+  entry's source XML, computed at ingestion; existing rows are backfilled by the
+  migration) is copied onto each hit as `entry_content_hash`.
+- At screening time the **latest** decision on an equivalent earlier hit (same
+  subject key, subject hash, list, list id and content hash) is linked as
+  `screening_hit.prior_decision_id`. Storing the link records what the reviewer was
+  shown and keeps it immutable. Whatever that decision was is shown: a previous
+  `TRUE_MATCH` is surfaced as prominently as a previous clearance.
 - Previously cleared hits are **shown, never hidden**.
 - The label is **not applied** if the counterparty's screened attributes changed,
   the list entry changed, or the list entry is new — following OFAC guidance that
   false-hit lists must not suppress alerts from list additions or changes.
+
+### Review status of a hit (derived, never stored)
+- The latest decision on the hit itself wins: `FALSE_POSITIVE`, `TRUE_MATCH` or
+  `NEEDS_INFO`.
+- Without one: `PREVIOUSLY_CLEARED` if the carried-over decision is a
+  `FALSE_POSITIVE`, otherwise `OPEN` (a carried-over `TRUE_MATCH` or `NEEDS_INFO`
+  still needs a fresh review, and is shown to the reviewer).
+- **Needs review** = `OPEN` or `NEEDS_INFO`. Previously cleared hits do not need a
+  new decision, but a reviewer may record one, which then takes precedence.
+- Batch results can be filtered by needs review / previously cleared / true match
+  / resolved, and the batch detail and Excel Summary report hit counts per status.
+  The Excel Hits sheet carries the review status, the decision in force (decision,
+  reason, reviewer, date, comment) and any carried-over decision.
 
 ### Status columns
 - New status/decision columns are `Text` validated by Python `StrEnum`s, not
