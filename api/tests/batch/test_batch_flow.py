@@ -1,6 +1,7 @@
 """Integration tests for batch screening (CSV path; .xlsx needs openpyxl)."""
 
 import asyncio
+import io
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -26,6 +27,7 @@ CSV = (
     "C-5;Bout;Viktor;1700101123456;duplicate person\n"
 )
 MAPPING = {"record_id": 0, "last_name": 1, "first_name": 2, "national_id": 3}
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 @pytest_asyncio.fixture
@@ -284,3 +286,74 @@ async def test_unstarted_uploads_are_purged(
         )
     ).scalar_one()
     assert remaining == 0
+
+
+@pytest.mark.asyncio
+async def test_xlsx_upload_and_excel_export(
+    client: AsyncClient, lists: None, db_session: AsyncSession
+) -> None:
+    from openpyxl import Workbook, load_workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Cod client", "Denumire", "Tip persoana"])
+    ws.append(["C-1", "Viktor Bout", "PF"])
+    ws.append(["C-2", None, "PJ"])
+    # Text that looks like a formula (typed as text / imported from CSV)
+    ws["B3"].value = '=HYPERLINK("http://evil","x")'
+    ws["B3"].data_type = "s"
+    ws.append([None, None, None])
+    ws.append(["C-4", "Agro Invest SRL", "PJ"])
+    buffer = io.BytesIO()
+    wb.save(buffer)
+
+    upload = await client.post(
+        "/v1/batch",
+        files={"file": ("portofoliu.xlsx", buffer.getvalue(), XLSX_MIME)},
+    )
+    assert upload.status_code == 201, upload.text
+    batch = upload.json()
+    suggested = {k: v for k, v in batch["suggested_mapping"].items() if v is not None}
+    assert suggested == {"record_id": 0, "full_name": 1, "entity_type": 2}
+
+    await client.post(
+        f"/v1/batch/{batch['batch_id']}/start", json={"mapping": suggested}
+    )
+    await _run_worker(db_session)
+
+    response = await client.get(f"/v1/batch/{batch['batch_id']}/export")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == XLSX_MIME
+    assert "portofoliu" in response.headers["content-disposition"]
+
+    report = load_workbook(io.BytesIO(response.content))
+    assert report.sheetnames == ["Summary", "Results", "Hits", "Skipped"]
+
+    summary = {row[0]: row[1] for row in report["Summary"].iter_rows(values_only=True)}
+    assert summary["Rows in file"] == 4
+    assert summary["Screened"] == 3
+    assert summary["Skipped"] == 1
+    assert (
+        summary["Reconciles (rows = screened + skipped + errors + not processed)"]
+        == "YES"
+    )
+    assert summary["Rows with potential matches"] == 1
+    assert "EU synced" in summary["Lists screened against"]
+
+    results = list(report["Results"].iter_rows(values_only=True))
+    assert results[0][:4] == ("Row", "Name screened", "Record ID", "Type (as in file)")
+    # Formula text is stored as a plain string, never as a formula
+    hostile = next(r for r in results[1:] if r[2] == "C-2")
+    assert hostile[1].startswith("'=HYPERLINK")
+    assert report["Results"]["B3"].data_type == "s"
+
+    hits = list(report["Hits"].iter_rows(values_only=True))
+    assert len(hits) == 2  # header + one hit
+    header = hits[0]
+    hit = dict(zip(header, hits[1], strict=True))
+    assert hit["Name screened"] == "Viktor Bout"
+    assert hit["List reference"] == "EU-BOUT"
+    assert hit["Decision"] is None  # left for the reviewer
+
+    skipped = list(report["Skipped"].iter_rows(values_only=True))
+    assert skipped[1] == (4, "Blank row")
