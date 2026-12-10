@@ -16,6 +16,7 @@ from src.batch import worker
 from src.batch.models import BatchRow, BatchStatus, ScreeningBatch
 from src.config import settings
 from src.ingestion.models import ListSync, SanctionEntry
+from src.screening.matcher import ENGINE_VERSION
 from src.screening.models import ScreeningLog
 
 CSV = (
@@ -146,7 +147,7 @@ async def test_full_batch_flow(
     assert detail["pending_count"] == 0
     assert detail["hit_row_count"] == 2
     assert detail["hit_count"] == 2
-    assert detail["engine_version"] == "2.0.0"
+    assert detail["engine_version"] == ENGINE_VERSION
     assert detail["threshold_used"] == 0.85
     assert [v["source_list"] for v in detail["list_versions"]] == ["EU"]
 

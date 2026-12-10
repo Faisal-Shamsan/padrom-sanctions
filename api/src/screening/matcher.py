@@ -15,6 +15,7 @@ This module is pure: no database access, no settings. Callers pass the threshold
 """
 
 import re
+import unicodedata
 import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -26,18 +27,94 @@ from rapidfuzz.distance import JaroWinkler
 
 from src.screening.models import MatchedNameKind
 
-ENGINE_VERSION = "2.0.0"
+ENGINE_VERSION = "2.1.0"  # 2.1: normaliser v2 (ADR 0007)
 
 # Queries scored per cdist call. Each call allocates a few float64 matrices of
 # shape (chunk, n_names); 100 x 40k names is ~32 MB per matrix.
 _QUERY_CHUNK = 100
 
 
+# Latin letters that Unicode decomposition does not reduce to ASCII
+_FOLD_EXTRA = str.maketrans(
+    {
+        "ł": "l", "ø": "o", "æ": "ae", "œ": "oe", "ß": "ss", "đ": "d", "ħ": "h",
+        "ı": "i", "ə": "e", "ĸ": "k", "þ": "th", "ð": "d",
+    }
+)  # fmt: skip
+
+# Dotted acronyms (S.R.L., L.L.C., V.V.) collapse to one token before
+# punctuation is removed, so "S.R.L." and "SRL" normalise the same.
+_ACRONYM = re.compile(r"\b(?:\w\.){2,}")
+
+# Legal forms removed from the START or END of a name (never the middle), as
+# token sequences after folding. Kept deliberately conservative: very short
+# tokens that are also common name particles (as, ab, ad, if, ...) are excluded.
+LEGAL_FORMS: tuple[tuple[str, ...], ...] = tuple(
+    sorted(
+        (
+            tuple(form.split())
+            for form in (
+                # Romanian
+                "srl", "sa", "sc", "sca", "scs", "snc", "pfa", "regia autonoma",
+                "societatea comerciala", "societate comerciala",
+                "societatea pe actiuni", "societate pe actiuni",
+                "societatea cu raspundere limitata",
+                "societate cu raspundere limitata",
+                # English
+                "ltd", "limited", "llc", "llp", "inc", "incorporated", "corp",
+                "corporation", "co", "company", "plc", "company limited",
+                "co ltd", "joint stock company", "public joint stock company",
+                "open joint stock company", "closed joint stock company",
+                "limited liability company",
+                # Russian / CIS (transliterated)
+                "jsc", "ojsc", "cjsc", "pjsc", "ooo", "oao", "zao", "pao", "ao",
+                "tov",
+                # Other European
+                "gmbh", "ag", "bv", "nv", "spa", "sarl", "sas", "kft", "rt", "zrt",
+                "nyrt", "doo", "sro",
+                # Gulf free zones
+                "fze", "fzco", "fzc", "fz llc",
+            )
+        ),
+        key=len,
+        reverse=True,  # longest first: "joint stock company" before "company"
+    )
+)  # fmt: skip
+
+
+def fold(text: str) -> str:
+    """Remove diacritics: Ș/Ş -> S, ă -> a, ł -> l, ß -> ss, ..."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return stripped.lower().translate(_FOLD_EXTRA)
+
+
+def _strip_legal_forms(tokens: list[str]) -> list[str]:
+    """Drop legal forms at either end; at least one token always remains."""
+    changed = True
+    while changed:
+        changed = False
+        for form in LEGAL_FORMS:
+            n = len(form)
+            if len(tokens) > n and tuple(tokens[:n]) == form:
+                tokens = tokens[n:]
+                changed = True
+            if len(tokens) > n and tuple(tokens[-n:]) == form:
+                tokens = tokens[:-n]
+                changed = True
+    return tokens
+
+
 def normalise(name: str) -> str:
-    """Lowercase, strip punctuation, collapse whitespace."""
-    lowered = name.lower()
-    stripped = re.sub(r"[^\w\s]", " ", lowered)
-    return re.sub(r"\s+", " ", stripped).strip()
+    """
+    Normaliser v2 (ADR 0007), applied identically to queries and list names:
+    fold diacritics, lowercase, collapse dotted acronyms, replace punctuation with
+    spaces, collapse whitespace, and strip legal forms at the start and end.
+    """
+    folded = fold(name)
+    collapsed = _ACRONYM.sub(lambda m: m.group(0).replace(".", ""), folded)
+    stripped = re.sub(r"[^\w\s]|_", " ", collapsed)
+    return " ".join(_strip_legal_forms(stripped.split()))
 
 
 def _sort_tokens(normalised: str) -> str:

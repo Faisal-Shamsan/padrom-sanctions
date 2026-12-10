@@ -11,7 +11,7 @@ from src.config import settings
 from src.database import AsyncSessionLocal
 from src.ingestion import router as ingestion_router
 from src.review.router import router as review_router
-from src.screening import router as screening_router
+from src.screening.router import router as screening_router
 
 
 @contextlib.asynccontextmanager

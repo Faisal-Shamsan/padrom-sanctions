@@ -9,6 +9,7 @@ either side breaks the equivalence, so the hit re-alerts as new.
 
 import hashlib
 import json
+import re
 import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -17,11 +18,22 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.review.models import HitDecision
-from src.screening import matcher
 from src.screening.models import ScreeningHit, ScreeningLog
 
 # (subject_key, subject_hash, source_list, list_external_id, entry_content_hash)
 PriorKey = tuple[str, str, str, str, str]
+
+
+def canonical(value: str) -> str:
+    """
+    Formatting-insensitive form of an attribute for the subject hash.
+
+    Deliberately frozen and independent of the matching normaliser: changing how
+    names are matched (e.g. ADR 0007) must not change counterparty identity, or
+    every earlier decision would silently stop carrying over.
+    """
+    stripped = re.sub(r"[^\w\s]", " ", value.lower())
+    return re.sub(r"\s+", " ", stripped).strip()
 
 
 @dataclass(frozen=True)
@@ -40,9 +52,9 @@ def subject_for(record_id: str | None, attributes: Mapping[str, str]) -> Subject
     spacing) do not count as changes; any substantive change does.
     """
     normalised = {
-        field: matcher.normalise(value)
+        field: canonical(value)
         for field, value in attributes.items()
-        if value and matcher.normalise(value)
+        if value and canonical(value)
     }
     digest = hashlib.sha256(
         json.dumps(normalised, sort_keys=True, ensure_ascii=False).encode("utf-8")
