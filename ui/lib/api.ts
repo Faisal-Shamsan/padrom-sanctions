@@ -3,7 +3,11 @@ import type {
   BatchListResponse,
   BatchRowsResponse,
   ColumnMapping,
+  DecisionHistoryResponse,
+  DecisionRecord,
+  DecisionRequest,
   HistoryResponse,
+  ReviewFilter,
   ScreenEntityRequest,
   ScreenEntityResponse,
   StatusResponse,
@@ -30,8 +34,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     // Surface the API error body if available, otherwise fall back to status text
     let message = `API error ${res.status}: ${res.statusText}`;
     try {
-      const body = (await res.json()) as { detail?: string };
-      if (body.detail) message = body.detail;
+      const body = (await res.json()) as {
+        detail?: string | { msg?: string }[];
+      };
+      if (typeof body.detail === "string") {
+        message = body.detail;
+      } else if (Array.isArray(body.detail)) {
+        // FastAPI validation errors: a list of {loc, msg, ...}
+        const messages = body.detail.map((d) => d.msg).filter(Boolean);
+        if (messages.length) message = messages.join(" ");
+      }
     } catch {
       // ignore JSON parse failure
     }
@@ -125,17 +137,45 @@ export async function startBatch(
 /** GET /v1/batch/{id}/rows — screened rows with their hits. */
 export async function getBatchRows(
   batchId: string,
-  options: { onlyHits: boolean; page: number; pageSize: number },
+  options: {
+    onlyHits: boolean;
+    review?: ReviewFilter;
+    page: number;
+    pageSize: number;
+  },
 ): Promise<BatchRowsResponse> {
   const params = new URLSearchParams({
     only_hits: String(options.onlyHits),
     page: String(options.page),
     page_size: String(options.pageSize),
   });
+  if (options.review) params.set("review", options.review);
   return request<BatchRowsResponse>(`/v1/batch/${batchId}/rows?${params}`);
 }
 
 /** URL of the Excel export (a plain download link). */
 export function batchExportUrl(batchId: string): string {
   return `${API_BASE}/v1/batch/${batchId}/export`;
+}
+
+// ---------------------------------------------------------------------------
+// Review decisions (ADR 0006)
+// ---------------------------------------------------------------------------
+
+/** POST /v1/review/hits/{id}/decisions — append a decision to a hit. */
+export async function recordDecision(
+  hitId: string,
+  body: DecisionRequest,
+): Promise<DecisionRecord> {
+  return request<DecisionRecord>(`/v1/review/hits/${hitId}/decisions`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+/** GET /v1/review/hits/{id}/decisions — every decision on a hit, oldest first. */
+export async function getDecisionHistory(
+  hitId: string,
+): Promise<DecisionHistoryResponse> {
+  return request<DecisionHistoryResponse>(`/v1/review/hits/${hitId}/decisions`);
 }

@@ -2,6 +2,7 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation } from "@tanstack/react-query";
+import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 
@@ -27,6 +28,8 @@ import {
   FormMessage,
 } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
+import { PriorDecisionNote } from "@/components/review/decision-summary";
+import { ReviewPanel } from "@/components/review/review-panel";
 
 const schema = z.object({
   external_id: z.string().min(1, "External ID is required"),
@@ -146,7 +149,7 @@ function ScreeningResult({ result }: { result: ScreenEntityResponse }) {
                 : `${result.hits.length} list entries need review.`}
             </p>
             {result.hits.map((hit) => (
-              <HitCard key={`${hit.source_list}-${hit.external_id}`} hit={hit} />
+              <HitCard key={hit.hit_id} hit={hit} />
             ))}
           </>
         ) : (
@@ -162,6 +165,7 @@ function ScreeningResult({ result }: { result: ScreenEntityResponse }) {
 
 function HitCard({ hit }: { hit: MatchedEntry }) {
   const matchedAlias = hit.matched_name_kind === "ALIAS";
+  const [reviewing, setReviewing] = useState(false);
 
   return (
     <div className="rounded-md border bg-amber-50 p-3 space-y-1">
@@ -180,6 +184,23 @@ function HitCard({ hit }: { hit: MatchedEntry }) {
         {hit.source_list} list &middot; reference {hit.external_id} &middot;{" "}
         {hit.entity_type.toLowerCase()}
       </p>
+      {reviewing ? (
+        <div className="mt-2 rounded-md border bg-white p-3">
+          <ReviewPanel hitId={hit.hit_id} prior={hit.prior_decision} />
+        </div>
+      ) : (
+        <>
+          {hit.prior_decision && <PriorDecisionNote prior={hit.prior_decision} />}
+          <Button
+            size="sm"
+            variant="outline"
+            className="mt-1 bg-white"
+            onClick={() => setReviewing(true)}
+          >
+            Review
+          </Button>
+        </>
+      )}
     </div>
   );
 }

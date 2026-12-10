@@ -1,11 +1,14 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Fragment, useState } from "react";
 
 import { batchExportUrl, getBatchRows } from "@/lib/api";
-import type { BatchDetail } from "@/lib/types";
+import type { BatchDetail, ReviewFilter } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
+import { ReviewPanel } from "@/components/review/review-panel";
+import { ReviewStatusBadge } from "@/components/review/review-status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -20,15 +23,45 @@ import {
 } from "@/components/ui/table";
 
 const PAGE_SIZE = 25;
+const COLUMNS = 8;
+
+type Tab = ReviewFilter | "all";
 
 export function BatchResults({ batch }: { batch: BatchDetail }) {
+  const queryClient = useQueryClient();
+  const [tab, setTab] = useState<Tab>(
+    batch.review.needs_review > 0 ? "needs_review" : "all",
+  );
   const [page, setPage] = useState(1);
+  const [openHit, setOpenHit] = useState<string | null>(null);
   const rows = useQuery({
-    queryKey: ["batch-rows", batch.batch_id, page],
+    queryKey: ["batch-rows", batch.batch_id, tab, page],
     queryFn: () =>
-      getBatchRows(batch.batch_id, { onlyHits: true, page, pageSize: PAGE_SIZE }),
+      getBatchRows(batch.batch_id, {
+        onlyHits: true,
+        review: tab === "all" ? undefined : tab,
+        page,
+        pageSize: PAGE_SIZE,
+      }),
     placeholderData: (prev) => prev,
   });
+
+  const { review } = batch;
+  const tabs: { key: Tab; label: string }[] = [
+    { key: "needs_review", label: `Needs review (${review.needs_review})` },
+    {
+      key: "previously_cleared",
+      label: `Previously cleared (${review.previously_cleared})`,
+    },
+    { key: "true_match", label: `True matches (${review.true_match})` },
+    { key: "resolved", label: "Resolved" },
+    { key: "all", label: `All (${batch.hit_count})` },
+  ];
+
+  function refresh() {
+    void queryClient.invalidateQueries({ queryKey: ["batch-rows", batch.batch_id] });
+    void queryClient.invalidateQueries({ queryKey: ["batch", batch.batch_id] });
+  }
   const totalPages = rows.data ? Math.max(1, Math.ceil(rows.data.total / PAGE_SIZE)) : 1;
 
   const accounted =
@@ -43,6 +76,14 @@ export function BatchResults({ batch }: { batch: BatchDetail }) {
         <Stat label="Rows with potential matches" value={batch.hit_row_count} />
         <Stat label="Potential matches" value={batch.hit_count} />
       </div>
+      {batch.hit_count > 0 && (
+        <div className="grid grid-cols-4 gap-4">
+          <Stat label="Hits needing review" value={review.needs_review} />
+          <Stat label="Previously cleared" value={review.previously_cleared} />
+          <Stat label="Decided false positive" value={review.false_positive} />
+          <Stat label="Confirmed true match" value={review.true_match} />
+        </div>
+      )}
 
       <Card>
         <CardHeader>
@@ -79,8 +120,26 @@ export function BatchResults({ batch }: { batch: BatchDetail }) {
         <h2 className="text-lg font-semibold text-slate-900">Potential matches</h2>
         <p className="text-sm text-slate-500">
           A potential match is not a confirmed match. Each one needs review against
-          the list entry before any action is taken.
+          the list entry before any action is taken. Hits cleared in an earlier
+          screening of the same, unchanged data are marked previously cleared; they
+          stay visible.
         </p>
+        <div className="flex flex-wrap gap-2">
+          {tabs.map((t) => (
+            <Button
+              key={t.key}
+              size="sm"
+              variant={tab === t.key ? "default" : "outline"}
+              onClick={() => {
+                setTab(t.key);
+                setPage(1);
+                setOpenHit(null);
+              }}
+            >
+              {t.label}
+            </Button>
+          ))}
+        </div>
         {rows.isError && (
           <Alert variant="destructive">
             <AlertTitle>Could not load results</AlertTitle>
@@ -97,56 +156,101 @@ export function BatchResults({ batch }: { batch: BatchDetail }) {
                 <TableHead>List entry</TableHead>
                 <TableHead>List / reference</TableHead>
                 <TableHead className="text-right">Score</TableHead>
+                <TableHead>Review</TableHead>
+                <TableHead className="w-24" />
               </TableRow>
             </TableHeader>
             <TableBody>
               {rows.isLoading &&
                 Array.from({ length: 5 }).map((_, i) => (
                   <TableRow key={i}>
-                    <TableCell colSpan={6}>
+                    <TableCell colSpan={COLUMNS}>
                       <Skeleton className="h-4 w-full" />
                     </TableCell>
                   </TableRow>
                 ))}
               {rows.data?.items.flatMap((row) =>
                 row.hits.map((hit, i) => (
-                  <TableRow key={`${row.row_number}-${hit.rank}`}>
-                    <TableCell className="align-top text-slate-500">
-                      {i === 0 ? row.row_number : ""}
-                    </TableCell>
-                    <TableCell className="align-top font-medium">
-                      {i === 0 ? row.fields.name : ""}
-                    </TableCell>
-                    <TableCell className="align-top text-slate-500">
-                      {i === 0 ? (row.fields.record_id ?? "—") : ""}
-                    </TableCell>
-                    <TableCell>
-                      <p>{hit.primary_name}</p>
-                      {hit.matched_name_kind === "ALIAS" && (
-                        <p className="text-xs text-slate-500">
-                          matched alias: {hit.matched_name}
-                        </p>
+                  <Fragment key={hit.hit_id}>
+                    <TableRow
+                      className={cn(
+                        hit.review_status === "PREVIOUSLY_CLEARED" && "text-slate-400",
                       )}
-                      <p className="text-xs text-slate-400">
-                        {hit.entity_type.toLowerCase()}
-                        {row.fields.entity_type
-                          ? ` · file says ${row.fields.entity_type.toLowerCase()}`
-                          : ""}
-                      </p>
-                    </TableCell>
-                    <TableCell className="text-slate-500">
-                      {hit.source_list} · {hit.list_external_id}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      {Math.round(hit.score * 100)}%
-                    </TableCell>
-                  </TableRow>
+                    >
+                      <TableCell className="align-top text-slate-500">
+                        {i === 0 ? row.row_number : ""}
+                      </TableCell>
+                      <TableCell className="align-top font-medium">
+                        {i === 0 ? row.fields.name : ""}
+                      </TableCell>
+                      <TableCell className="align-top text-slate-500">
+                        {i === 0 ? (row.fields.record_id ?? "—") : ""}
+                      </TableCell>
+                      <TableCell>
+                        <p>{hit.primary_name}</p>
+                        {hit.matched_name_kind === "ALIAS" && (
+                          <p className="text-xs text-slate-500">
+                            matched alias: {hit.matched_name}
+                          </p>
+                        )}
+                        <p className="text-xs text-slate-400">
+                          {hit.entity_type.toLowerCase()}
+                          {row.fields.entity_type
+                            ? ` · file says ${row.fields.entity_type.toLowerCase()}`
+                            : ""}
+                        </p>
+                      </TableCell>
+                      <TableCell className="text-slate-500">
+                        {hit.source_list} · {hit.list_external_id}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {Math.round(hit.score * 100)}%
+                      </TableCell>
+                      <TableCell>
+                        <ReviewStatusBadge status={hit.review_status} />
+                        {hit.latest_decision && (
+                          <p className="mt-1 text-xs text-slate-400">
+                            {hit.latest_decision.decided_by}
+                          </p>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() =>
+                            setOpenHit(openHit === hit.hit_id ? null : hit.hit_id)
+                          }
+                        >
+                          {openHit === hit.hit_id ? "Close" : "Review"}
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                    {openHit === hit.hit_id && (
+                      <TableRow className="bg-slate-50 hover:bg-slate-50">
+                        <TableCell colSpan={COLUMNS} className="p-4">
+                          <div className="max-w-2xl">
+                            <ReviewPanel
+                              hitId={hit.hit_id}
+                              prior={hit.prior_decision}
+                              onRecorded={refresh}
+                            />
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </Fragment>
                 )),
               )}
               {rows.data?.items.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={6} className="py-8 text-center text-slate-400">
-                    No potential matches in this file.
+                  <TableCell
+                    colSpan={COLUMNS}
+                    className="py-8 text-center text-slate-400"
+                  >
+                    {tab === "all"
+                      ? "No potential matches in this file."
+                      : "No rows in this view."}
                   </TableCell>
                 </TableRow>
               )}
@@ -156,7 +260,7 @@ export function BatchResults({ batch }: { batch: BatchDetail }) {
         {rows.data && totalPages > 1 && (
           <div className="flex items-center justify-between text-sm text-slate-600">
             <span>
-              Page {page} of {totalPages} — {rows.data.total} rows with matches
+              Page {page} of {totalPages} — {rows.data.total} rows
             </span>
             <div className="flex gap-2">
               <Button

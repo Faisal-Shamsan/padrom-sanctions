@@ -8,6 +8,10 @@ export interface ScreenEntityRequest {
 }
 
 export interface MatchedEntry {
+  /** Use with /v1/review/hits/{hit_id}/decisions. */
+  hit_id: string;
+  /** Latest decision on an equivalent earlier hit; null if none or anything changed. */
+  prior_decision: PriorDecision | null;
   entry_id: string;
   primary_name: string;
   source_list: string;
@@ -33,6 +37,55 @@ export interface ScreenEntityResponse {
   hits: MatchedEntry[];
   screened_at: string;
   duration_ms: number;
+}
+
+// Review (ADR 0006)
+export type Decision = "FALSE_POSITIVE" | "TRUE_MATCH" | "NEEDS_INFO";
+
+export type ReasonCode =
+  | "DIFFERENT_DOB"
+  | "DIFFERENT_NATIONALITY"
+  | "PERSON_VS_ENTITY"
+  | "COMMON_NAME"
+  | "OTHER";
+
+/** Derived by the API from the hit's own decision and any carried-over one. */
+export type ReviewStatus =
+  | "OPEN"
+  | "PREVIOUSLY_CLEARED"
+  | "NEEDS_INFO"
+  | "FALSE_POSITIVE"
+  | "TRUE_MATCH";
+
+export type ReviewFilter =
+  | "needs_review"
+  | "previously_cleared"
+  | "true_match"
+  | "resolved";
+
+export interface PriorDecision {
+  decision_id: string;
+  decision: Decision;
+  reason_code: ReasonCode | null;
+  comment: string | null;
+  decided_by: string;
+  decided_at: string;
+}
+
+export interface DecisionRecord extends PriorDecision {
+  hit_id: string;
+}
+
+export interface DecisionRequest {
+  decision: Decision;
+  reason_code: ReasonCode | null;
+  comment: string | null;
+  decided_by: string;
+}
+
+export interface DecisionHistoryResponse {
+  /** Oldest first. */
+  items: DecisionRecord[];
 }
 
 // History
@@ -144,9 +197,23 @@ export interface BatchDetail extends BatchSummary {
   queued_at: string | null;
   started_at: string | null;
   error: string | null;
+  review: ReviewCounts;
+}
+
+/** Hits per review status. */
+export interface ReviewCounts {
+  open: number;
+  needs_info: number;
+  previously_cleared: number;
+  false_positive: number;
+  true_match: number;
+  /** open + needs_info */
+  needs_review: number;
+  rows_needing_review: number;
 }
 
 export interface BatchHit {
+  hit_id: string;
   rank: number;
   score: number;
   matched_name: string;
@@ -155,6 +222,11 @@ export interface BatchHit {
   list_external_id: string;
   entity_type: string;
   primary_name: string;
+  review_status: ReviewStatus;
+  /** The decision in force on this hit. */
+  latest_decision: DecisionRecord | null;
+  /** Carried over from an earlier screening of the same, unchanged data. */
+  prior_decision: PriorDecision | null;
 }
 
 export interface BatchRow {
