@@ -6,7 +6,7 @@ import { useForm } from "react-hook-form";
 import { z } from "zod";
 
 import { screenEntity } from "@/lib/api";
-import type { ScreenEntityResponse } from "@/lib/types";
+import type { MatchedEntry, ScreenEntityResponse } from "@/lib/types";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -137,29 +137,53 @@ function ScreeningResult({ result }: { result: ScreenEntityResponse }) {
           {result.duration_ms} ms
         </CardDescription>
       </CardHeader>
-      {isMatch && (
-        <CardContent className="space-y-3 text-sm">
-          {result.score > 0 && (
-            <div className="flex gap-2">
-              <span className="font-medium text-slate-600">Score:</span>
-              <span>{Math.round(result.score * 100)}%</span>
-            </div>
-          )}
-          {result.matched_entry && (
-            <div className="rounded-md border bg-amber-50 p-3 space-y-1">
-              <p className="font-medium text-amber-900">
-                {result.matched_entry.primary_name}
-              </p>
-              <p className="text-xs text-amber-700">
-                List: {result.matched_entry.source_list}
-              </p>
-              <p className="text-xs text-amber-700">
-                Entry ID: {result.matched_entry.entry_id}
-              </p>
-            </div>
-          )}
-        </CardContent>
-      )}
+      <CardContent className="space-y-3 text-sm">
+        {isMatch ? (
+          <>
+            <p className="text-slate-600">
+              {result.hits.length === 1
+                ? "1 list entry needs review."
+                : `${result.hits.length} list entries need review.`}
+            </p>
+            {result.hits.map((hit) => (
+              <HitCard key={`${hit.source_list}-${hit.external_id}`} hit={hit} />
+            ))}
+          </>
+        ) : (
+          <p className="text-slate-600">
+            Closest list name scored {formatScore(result.best_score)}, below the
+            match threshold.
+          </p>
+        )}
+      </CardContent>
     </Card>
   );
+}
+
+function HitCard({ hit }: { hit: MatchedEntry }) {
+  const matchedAlias = hit.matched_name_kind === "ALIAS";
+
+  return (
+    <div className="rounded-md border bg-amber-50 p-3 space-y-1">
+      <div className="flex items-start justify-between gap-2">
+        <p className="font-medium text-amber-900">{hit.primary_name}</p>
+        <span className="shrink-0 font-medium text-amber-900">
+          {formatScore(hit.score)}
+        </span>
+      </div>
+      {matchedAlias && (
+        <p className="text-xs text-amber-800">
+          Matched alias: <span className="font-medium">{hit.matched_name}</span>
+        </p>
+      )}
+      <p className="text-xs text-amber-700">
+        {hit.source_list} list &middot; reference {hit.external_id} &middot;{" "}
+        {hit.entity_type.toLowerCase()}
+      </p>
+    </div>
+  );
+}
+
+function formatScore(score: number): string {
+  return `${Math.round(score * 100)}%`;
 }

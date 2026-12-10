@@ -1,16 +1,21 @@
 """
-Screening service: orchestrates the two-stage matcher, persists the log,
-and returns a ScreeningResponse.
+Screening service: maintains the in-memory name index, runs the matcher, and
+persists the screening with its hit evidence (ADR 0004, ADR 0006).
 """
 
+import asyncio
 import time
+import uuid
+from collections.abc import Iterable
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.ingestion.models import SanctionEntry
+from src.config import settings
+from src.ingestion.models import ListSync, SanctionEntry
 from src.screening import matcher
-from src.screening.models import MatchResult, ScreeningLog
+from src.screening.matcher import Hit, IndexedEntry, MatchOutcome, NameIndex
+from src.screening.models import MatchResult, ScreeningHit, ScreeningLog
 from src.screening.schemas import (
     HistoryItem,
     HistoryResponse,
@@ -19,56 +24,222 @@ from src.screening.schemas import (
     ScreeningResponse,
 )
 
+# ---------------------------------------------------------------------------
+# Name index cache (process-local)
+# ---------------------------------------------------------------------------
+
+# (list-version key, index). Rebuilt whenever a sync writes new list_sync rows.
+_index_cache: tuple[tuple[object, ...], NameIndex] | None = None
+
+
+async def _list_versions(session: AsyncSession) -> tuple[int, dict[str, uuid.UUID]]:
+    """Total list_sync rows, and the latest list_sync id per list."""
+    total = (
+        await session.execute(select(func.count()).select_from(ListSync))
+    ).scalar_one()
+    latest_rows = await session.execute(
+        select(ListSync.source_list, ListSync.id)
+        .distinct(ListSync.source_list)
+        .order_by(ListSync.source_list, ListSync.synced_at.desc(), ListSync.id)
+    )
+    return total, {row.source_list: row.id for row in latest_rows}
+
+
+async def get_name_index(session: AsyncSession) -> NameIndex:
+    """
+    Return the name index for the current list versions, rebuilding if stale.
+
+    The key includes the total list_sync count, so every sync changes it. With no
+    list_sync rows at all (data loaded before ADR 0006), nothing identifies the
+    data version, so the index is rebuilt on every call instead of cached.
+    """
+    global _index_cache
+    total, latest = await _list_versions(session)
+    key: tuple[object, ...] = (total, *sorted(latest.items()))
+    if total and _index_cache is not None and _index_cache[0] == key:
+        return _index_cache[1]
+
+    rows = await session.execute(
+        select(
+            SanctionEntry.id,
+            SanctionEntry.source_list,
+            SanctionEntry.external_id,
+            SanctionEntry.entity_type,
+            SanctionEntry.primary_name,
+            SanctionEntry.aliases,
+        )
+    )
+    triples = [
+        (
+            IndexedEntry(
+                entry_id=r.id,
+                source_list=r.source_list,
+                external_id=r.external_id,
+                entity_type=r.entity_type,
+                primary_name=r.primary_name,
+            ),
+            r.primary_name,
+            list(r.aliases),
+        )
+        for r in rows
+    ]
+    index = await asyncio.to_thread(NameIndex.from_rows, triples, latest)
+    if total:
+        _index_cache = (key, index)
+    return index
+
+
+# ---------------------------------------------------------------------------
+# Persistence (shared by single and batch screening)
+# ---------------------------------------------------------------------------
+
+
+async def _lock_live_entries(
+    session: AsyncSession, entry_ids: Iterable[uuid.UUID]
+) -> set[uuid.UUID]:
+    """
+    Return which entry ids still exist, holding FOR KEY SHARE on them.
+
+    The index may be older than the table (a sync can commit after the index was
+    built). Missing ids are stored as NULL; the lock makes a concurrent sync's
+    DELETE wait for our commit, after which ON DELETE SET NULL applies. The hit
+    snapshot columns keep the evidence either way.
+    """
+    ids = list(set(entry_ids))
+    if not ids:
+        return set()
+    result = await session.execute(
+        select(SanctionEntry.id)
+        .where(SanctionEntry.id.in_(ids))
+        .with_for_update(key_share=True)
+    )
+    return set(result.scalars().all())
+
+
+def _build_log(
+    *,
+    external_id: str,
+    queried_name: str,
+    outcome: MatchOutcome,
+    index: NameIndex,
+    threshold: float,
+    duration_ms: int,
+    live_ids: set[uuid.UUID],
+) -> tuple[ScreeningLog, list[ScreeningHit]]:
+    top = outcome.hits[0] if outcome.hits else None
+    log = ScreeningLog(
+        external_id=external_id,
+        queried_name=queried_name,
+        result=MatchResult.POTENTIAL_MATCH if top else MatchResult.NO_MATCH,
+        score=top.score if top else 0.0,
+        matched_entry_id=(
+            top.entry.entry_id if top and top.entry.entry_id in live_ids else None
+        ),
+        duration_ms=duration_ms,
+        best_score=outcome.best_score,
+        engine_version=matcher.ENGINE_VERSION,
+        threshold_used=threshold,
+        list_sync_ids=sorted(index.list_sync_ids.values()) or None,
+    )
+    hits = [
+        ScreeningHit(
+            rank=rank,
+            score=hit.score,
+            matched_name=hit.matched_name,
+            matched_name_kind=hit.matched_name_kind.value,
+            source_list=hit.entry.source_list,
+            list_external_id=hit.entry.external_id,
+            entity_type=hit.entry.entity_type,
+            primary_name=hit.entry.primary_name,
+            list_sync_id=index.list_sync_ids.get(hit.entry.source_list),
+            sanction_entry_id=(
+                hit.entry.entry_id if hit.entry.entry_id in live_ids else None
+            ),
+        )
+        for rank, hit in enumerate(outcome.hits, start=1)
+    ]
+    return log, hits
+
+
+async def record_screening(
+    session: AsyncSession,
+    *,
+    external_id: str,
+    queried_name: str,
+    outcome: MatchOutcome,
+    index: NameIndex,
+    threshold: float,
+    duration_ms: int,
+) -> ScreeningLog:
+    """Add a screening_log row and its screening_hit rows. Does not commit."""
+    live_ids = await _lock_live_entries(
+        session, (h.entry.entry_id for h in outcome.hits)
+    )
+    log, hits = _build_log(
+        external_id=external_id,
+        queried_name=queried_name,
+        outcome=outcome,
+        index=index,
+        threshold=threshold,
+        duration_ms=duration_ms,
+        live_ids=live_ids,
+    )
+    session.add(log)
+    await session.flush()  # assigns log.id
+    for hit in hits:
+        hit.screening_log_id = log.id
+    session.add_all(hits)
+    return log
+
+
+# ---------------------------------------------------------------------------
+# Single-entity screening
+# ---------------------------------------------------------------------------
+
+
+def _to_matched_entry(hit: Hit) -> MatchedEntry:
+    return MatchedEntry(
+        entry_id=hit.entry.entry_id,
+        primary_name=hit.entry.primary_name,
+        source_list=hit.entry.source_list,
+        score=hit.score,
+        external_id=hit.entry.external_id,
+        entity_type=hit.entry.entity_type,
+        matched_name=hit.matched_name,
+        matched_name_kind=hit.matched_name_kind.value,
+    )
+
 
 async def screen(session: AsyncSession, body: ScreeningRequest) -> ScreeningResponse:
     t0 = time.monotonic()
+    threshold = settings.screening_threshold
 
-    norm_name = matcher.normalise(body.name)
-
-    # Stage A: DB trigram pre-filter (wide net)
-    stmt = (
-        select(SanctionEntry)
-        .where(text("similarity(primary_name, :q) > 0.3"))
-        .params(q=norm_name)
+    index = await get_name_index(session)
+    outcome = await asyncio.to_thread(
+        index.match, matcher.normalise(body.name), threshold
     )
-    candidates = list((await session.execute(stmt)).scalars().all())
-
-    # Stage B: Python composite scoring (strict)
-    from src.config import settings  # local import avoids circular at module level
-
-    entry, score = matcher.find_top_match(
-        norm_name, candidates, threshold=settings.screening_threshold
-    )
-
-    result = MatchResult.POTENTIAL_MATCH if entry is not None else MatchResult.NO_MATCH
     duration_ms = int((time.monotonic() - t0) * 1000)
 
-    log = ScreeningLog(
+    log = await record_screening(
+        session,
         external_id=body.external_id,
         queried_name=body.name,
-        result=result,
-        score=score,
-        matched_entry_id=entry.id if entry is not None else None,
+        outcome=outcome,
+        index=index,
+        threshold=threshold,
         duration_ms=duration_ms,
     )
-    session.add(log)
     await session.commit()
 
-    matched_entry: MatchedEntry | None = None
-    if entry is not None:
-        matched_entry = MatchedEntry(
-            entry_id=entry.id,
-            primary_name=entry.primary_name,
-            source_list=entry.source_list,
-            score=score,
-        )
-
+    hits = [_to_matched_entry(h) for h in outcome.hits]
     return ScreeningResponse(
         screening_id=log.id,
         external_id=body.external_id,
-        result=result.value,
-        score=score,
-        matched_entry=matched_entry,
+        result=log.result.value,
+        score=log.score,
+        best_score=outcome.best_score,
+        matched_entry=hits[0] if hits else None,
+        hits=hits,
         screened_at=log.screened_at,
         duration_ms=duration_ms,
     )

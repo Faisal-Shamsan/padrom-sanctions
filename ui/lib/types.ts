@@ -12,14 +12,25 @@ export interface MatchedEntry {
   primary_name: string;
   source_list: string;
   score: number;
+  external_id: string;
+  entity_type: string;
+  /** The list name (primary or alias) that scored best. */
+  matched_name: string;
+  matched_name_kind: "PRIMARY" | "ALIAS";
 }
 
 export interface ScreenEntityResponse {
   screening_id: string;
   external_id: string;
   result: "POTENTIAL_MATCH" | "NO_MATCH";
+  /** Top hit score; 0 when there is no hit. */
   score: number;
+  /** Highest score seen, even below the threshold. */
+  best_score: number;
+  /** Top hit, kept for compatibility — prefer `hits`. */
   matched_entry: MatchedEntry | null;
+  /** Every hit at or above the threshold, ranked by score. */
+  hits: MatchedEntry[];
   screened_at: string;
   duration_ms: number;
 }

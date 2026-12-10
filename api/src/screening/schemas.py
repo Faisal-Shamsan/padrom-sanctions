@@ -14,14 +14,20 @@ class MatchedEntry(BaseModel):
     primary_name: str
     source_list: str
     score: float
+    external_id: str
+    entity_type: str
+    matched_name: str  # the list name (primary or alias) that scored best
+    matched_name_kind: str  # "PRIMARY" | "ALIAS"
 
 
 class ScreeningResponse(BaseModel):
     screening_id: uuid.UUID
     external_id: str
     result: str
-    score: float
-    matched_entry: MatchedEntry | None
+    score: float  # top hit score; 0.0 when there is no hit
+    best_score: float  # highest composite seen, even below threshold
+    matched_entry: MatchedEntry | None  # top hit (kept for compatibility)
+    hits: list[MatchedEntry]  # every hit >= threshold, ranked
     screened_at: datetime
     duration_ms: int
 
