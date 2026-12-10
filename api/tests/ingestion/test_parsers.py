@@ -132,6 +132,58 @@ def test_eu_parser_collects_aliases() -> None:
     assert len(e.aliases) == 2
 
 
+# Real EU files mark almost every name variant strong="true" (shape taken from the
+# public EU sample, e.g. EU.2026.82 with five strong names). Regression for ADR 0004.
+EU_MULTIPLE_STRONG_NAMES = """<?xml version="1.0" encoding="UTF-8"?>
+<export xmlns="http://eu.europa.ec/fpi/fsd/export">
+  <sanctionEntity logicalId="5295">
+    <subjectType code="person" classificationCode="P"/>
+    <nameAlias wholeName="Abid Hammadou" strong="true" nameLanguage=""/>
+    <nameAlias wholeName="Abdelhamid Abou Zeid" strong="true" nameLanguage=""/>
+    <nameAlias wholeName="Youcef Adel" strong="true" nameLanguage=""/>
+    <nameAlias wholeName="Abdelhamid Abou Zeid" strong="true" nameLanguage=""/>
+    <nameAlias wholeName="Abou Abdellah" strong="false" nameLanguage=""/>
+  </sanctionEntity>
+</export>"""
+
+EU_MIDDLE_NAME_NO_STRONG = """<?xml version="1.0" encoding="UTF-8"?>
+<export>
+  <sanctionEntity logicalId="EU-005">
+    <entity><subjectType code="P"/></entity>
+    <nameAlias firstName="Viktor" middleName="Anatolyevich" lastName="BOUT"
+               strong="false"/>
+    <nameAlias wholeName="Victor Bout" strong="false"/>
+  </sanctionEntity>
+</export>"""
+
+
+def test_eu_parser_keeps_every_strong_name() -> None:
+    entries = _parse_eu_xml(EU_MULTIPLE_STRONG_NAMES)
+    assert len(entries) == 1
+    e = entries[0]
+    # First strong name is primary; nothing is dropped
+    assert e.primary_name == "Abid Hammadou"
+    assert e.aliases == ["Abdelhamid Abou Zeid", "Youcef Adel", "Abou Abdellah"]
+
+
+def test_eu_parser_reads_real_subject_type_format() -> None:
+    # Real files: code="person" classificationCode="P" (not code="P")
+    e = _parse_eu_xml(EU_MULTIPLE_STRONG_NAMES)[0]
+    assert e.entity_type == "PERSON"
+
+
+def test_eu_parser_deduplicates_aliases() -> None:
+    e = _parse_eu_xml(EU_MULTIPLE_STRONG_NAMES)[0]
+    assert e.aliases.count("Abdelhamid Abou Zeid") == 1
+    assert e.primary_name not in e.aliases
+
+
+def test_eu_parser_uses_middle_name_and_falls_back_without_strong() -> None:
+    e = _parse_eu_xml(EU_MIDDLE_NAME_NO_STRONG)[0]
+    assert e.primary_name == "Viktor Anatolyevich BOUT"
+    assert e.aliases == ["Victor Bout"]
+
+
 # ---------------------------------------------------------------------------
 # UN parser tests
 # ---------------------------------------------------------------------------

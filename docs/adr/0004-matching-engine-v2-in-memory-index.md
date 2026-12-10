@@ -44,6 +44,9 @@ cheap.
   order preserved.
 - When `wholeName` is empty the name is composed from `firstName`, `middleName`
   and `lastName` (previously `middleName` was ignored).
+- `entity_type` is read from `subjectType` accepting both `code="person"` /
+  `classificationCode="P"` (the real EU format) and `code="P"`. Previously only
+  `code="P"` was recognised, so every real EU person was stored as `ENTITY`.
 - UN parsing is unchanged: only `Good quality` aliases are kept. Excluding
   low-quality aliases is consistent with OFAC's position on weak AKAs and is
   recorded here so it is a conscious decision, not an accident.

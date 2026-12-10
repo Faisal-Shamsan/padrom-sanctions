@@ -48,32 +48,45 @@ def _parse_eu_xml(xml_text: str) -> list[_ParsedEntry]:
         if not logical_id:
             continue
 
+        # Real EU files use code="person" classificationCode="P"; accept both forms
         subject_type_el = entity.find(f".//{_ns_tag('subjectType', ns)}")
-        code = subject_type_el.get("code", "") if subject_type_el is not None else ""
-        entity_type = "PERSON" if code == "P" else "ENTITY"
+        codes = (
+            {
+                subject_type_el.get("code", "").lower(),
+                subject_type_el.get("classificationCode", "").lower(),
+            }
+            if subject_type_el is not None
+            else set()
+        )
+        entity_type = "PERSON" if codes & {"p", "person"} else "ENTITY"
 
+        # ADR 0004: keep every name. The first strong name is primary; all other
+        # names (strong or weak) become aliases. Most EU names are strong="true",
+        # so overwriting the primary would silently drop sanctioned spellings.
         primary_name: str | None = None
-        aliases: list[str] = []
+        names: list[str] = []
 
         for name_alias in entity.iter(_ns_tag("nameAlias", ns)):
             whole_name = name_alias.get("wholeName", "").strip()
-            first_name = name_alias.get("firstName", "").strip()
-            last_name = name_alias.get("lastName", "").strip()
-
-            name = whole_name or " ".join(p for p in [first_name, last_name] if p)
+            parts = [
+                name_alias.get(attr, "").strip()
+                for attr in ("firstName", "middleName", "lastName")
+            ]
+            name = whole_name or " ".join(p for p in parts if p)
             if not name:
                 continue
 
-            if name_alias.get("strong") == "true":
+            if primary_name is None and name_alias.get("strong") == "true":
                 primary_name = name
-            else:
-                aliases.append(name)
+            names.append(name)
 
+        if not names:
+            continue
         if primary_name is None:
-            if aliases:
-                primary_name = aliases.pop(0)
-            else:
-                continue
+            primary_name = names[0]
+
+        # De-duplicate (order preserved) and exclude the primary name itself
+        aliases = [n for n in dict.fromkeys(names) if n != primary_name]
 
         raw_xml = ET.tostring(entity, encoding="unicode")
         entries.append(
