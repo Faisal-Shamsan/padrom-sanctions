@@ -33,6 +33,12 @@ export default function RootLayout({
                   Screen Entity
                 </Link>
                 <Link
+                  href="/batch"
+                  className="block rounded px-2 py-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                >
+                  Batch Screening
+                </Link>
+                <Link
                   href="/history"
                   className="block rounded px-2 py-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
                 >

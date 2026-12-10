@@ -75,3 +75,102 @@ export interface ListStatus {
 export interface StatusResponse {
   lists: ListStatus[];
 }
+
+// Batch screening (ADR 0005)
+export type BatchStatus =
+  | "UPLOADED"
+  | "QUEUED"
+  | "RUNNING"
+  | "COMPLETED"
+  | "FAILED";
+
+export type RowStatus = "PENDING" | "SCREENED" | "SKIPPED" | "ERROR";
+
+/** Column indexes (0-based) per field; null = not in the file. */
+export interface ColumnMapping {
+  full_name: number | null;
+  first_name: number | null;
+  last_name: number | null;
+  record_id: number | null;
+  entity_type: number | null;
+  date_of_birth: number | null;
+  country: number | null;
+  national_id: number | null;
+}
+
+export interface ListVersion {
+  list_sync_id: string;
+  source_list: string;
+  synced_at: string;
+  entry_count: number;
+  stale: boolean;
+}
+
+export interface BatchSummary {
+  batch_id: string;
+  status: BatchStatus;
+  filename: string;
+  sheet_name: string | null;
+  total_rows: number;
+  screened_count: number;
+  skipped_count: number;
+  error_count: number;
+  hit_row_count: number;
+  hit_count: number;
+  created_by: string | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface BatchListResponse {
+  items: BatchSummary[];
+}
+
+export interface BatchDetail extends BatchSummary {
+  file_sha256: string;
+  file_size_bytes: number;
+  sheet_names: string[];
+  header_row: number;
+  headers: string[];
+  column_mapping: ColumnMapping | null;
+  suggested_mapping: ColumnMapping | null;
+  mapping_reused_from: string | null;
+  preview_rows: string[][];
+  pending_count: number;
+  list_versions: ListVersion[];
+  stale_list_warning: string | null;
+  engine_version: string | null;
+  threshold_used: number | null;
+  queued_at: string | null;
+  started_at: string | null;
+  error: string | null;
+}
+
+export interface BatchHit {
+  rank: number;
+  score: number;
+  matched_name: string;
+  matched_name_kind: "PRIMARY" | "ALIAS";
+  source_list: string;
+  list_external_id: string;
+  entity_type: string;
+  primary_name: string;
+}
+
+export interface BatchRow {
+  row_number: number;
+  status: RowStatus;
+  skip_reason: string | null;
+  /** Mapped values: name, record_id, entity_type, ... */
+  fields: Record<string, string>;
+  result: "POTENTIAL_MATCH" | "NO_MATCH" | null;
+  best_score: number | null;
+  hits: BatchHit[];
+}
+
+export interface BatchRowsResponse {
+  items: BatchRow[];
+  total: number;
+  page: number;
+  page_size: number;
+}

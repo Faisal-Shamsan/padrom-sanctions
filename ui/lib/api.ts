@@ -1,4 +1,8 @@
 import type {
+  BatchDetail,
+  BatchListResponse,
+  BatchRowsResponse,
+  ColumnMapping,
   HistoryResponse,
   ScreenEntityRequest,
   ScreenEntityResponse,
@@ -14,8 +18,11 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 // Internal helper — centralises error handling and JSON parsing
 // ---------------------------------------------------------------------------
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  // Multipart bodies must not get a JSON content type: the browser sets the
+  // multipart boundary itself.
+  const isForm = init?.body instanceof FormData;
   const res = await fetch(`${API_BASE}${path}`, {
-    headers: { "Content-Type": "application/json" },
+    headers: isForm ? undefined : { "Content-Type": "application/json" },
     ...init,
   });
 
@@ -71,4 +78,64 @@ export async function triggerSync(): Promise<SyncResponse> {
 /** GET /v1/ingest/status — current entry counts and last sync times. */
 export async function getIngestStatus(): Promise<StatusResponse> {
   return request<StatusResponse>("/v1/ingest/status");
+}
+
+// ---------------------------------------------------------------------------
+// Batch screening
+// ---------------------------------------------------------------------------
+
+export interface UploadBatchInput {
+  file: File;
+  createdBy?: string;
+  sheet?: string;
+  headerRow?: number;
+}
+
+/** POST /v1/batch — upload an .xlsx/.csv; returns preview + suggested mapping. */
+export async function uploadBatch(input: UploadBatchInput): Promise<BatchDetail> {
+  const body = new FormData();
+  body.append("file", input.file);
+  if (input.createdBy) body.append("created_by", input.createdBy);
+  if (input.sheet) body.append("sheet", input.sheet);
+  if (input.headerRow) body.append("header_row", String(input.headerRow));
+  return request<BatchDetail>("/v1/batch", { method: "POST", body });
+}
+
+/** GET /v1/batch — most recent batches first. */
+export async function listBatches(): Promise<BatchListResponse> {
+  return request<BatchListResponse>("/v1/batch");
+}
+
+/** GET /v1/batch/{id} — status, reconciliation and list versions. */
+export async function getBatch(batchId: string): Promise<BatchDetail> {
+  return request<BatchDetail>(`/v1/batch/${batchId}`);
+}
+
+/** POST /v1/batch/{id}/start — confirm the mapping and queue screening. */
+export async function startBatch(
+  batchId: string,
+  mapping: ColumnMapping,
+): Promise<BatchDetail> {
+  return request<BatchDetail>(`/v1/batch/${batchId}/start`, {
+    method: "POST",
+    body: JSON.stringify({ mapping }),
+  });
+}
+
+/** GET /v1/batch/{id}/rows — screened rows with their hits. */
+export async function getBatchRows(
+  batchId: string,
+  options: { onlyHits: boolean; page: number; pageSize: number },
+): Promise<BatchRowsResponse> {
+  const params = new URLSearchParams({
+    only_hits: String(options.onlyHits),
+    page: String(options.page),
+    page_size: String(options.pageSize),
+  });
+  return request<BatchRowsResponse>(`/v1/batch/${batchId}/rows?${params}`);
+}
+
+/** URL of the Excel export (a plain download link). */
+export function batchExportUrl(batchId: string): string {
+  return `${API_BASE}/v1/batch/${batchId}/export`;
 }
