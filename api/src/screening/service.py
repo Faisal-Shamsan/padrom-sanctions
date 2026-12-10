@@ -45,6 +45,12 @@ async def _list_versions(session: AsyncSession) -> tuple[int, dict[str, uuid.UUI
     return total, {row.source_list: row.id for row in latest_rows}
 
 
+async def current_list_sync_ids(session: AsyncSession) -> list[uuid.UUID]:
+    """Latest list_sync id per list (the list versions screening would use now)."""
+    _, latest = await _list_versions(session)
+    return sorted(latest.values())
+
+
 async def get_name_index(session: AsyncSession) -> NameIndex:
     """
     Return the name index for the current list versions, rebuilding if stale.
@@ -94,7 +100,7 @@ async def get_name_index(session: AsyncSession) -> NameIndex:
 # ---------------------------------------------------------------------------
 
 
-async def _lock_live_entries(
+async def lock_live_entries(
     session: AsyncSession, entry_ids: Iterable[uuid.UUID]
 ) -> set[uuid.UUID]:
     """
@@ -116,7 +122,7 @@ async def _lock_live_entries(
     return set(result.scalars().all())
 
 
-def _build_log(
+def build_screening_log(
     *,
     external_id: str,
     queried_name: str,
@@ -172,10 +178,10 @@ async def record_screening(
     duration_ms: int,
 ) -> ScreeningLog:
     """Add a screening_log row and its screening_hit rows. Does not commit."""
-    live_ids = await _lock_live_entries(
+    live_ids = await lock_live_entries(
         session, (h.entry.entry_id for h in outcome.hits)
     )
-    log, hits = _build_log(
+    log, hits = build_screening_log(
         external_id=external_id,
         queried_name=queried_name,
         outcome=outcome,

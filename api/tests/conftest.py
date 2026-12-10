@@ -22,7 +22,8 @@ from sqlalchemy.dialects.postgresql import ENUM as PgENUM
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
-import src.ingestion.models  # noqa: F401 — registers models in metadata
+import src.batch.models  # noqa: F401 — registers models in metadata
+import src.ingestion.models  # noqa: F401
 import src.screening.models  # noqa: F401
 from src.base import Base
 from src.main import app

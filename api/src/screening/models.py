@@ -13,7 +13,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.dialects.postgresql import ENUM as PgENUM
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from src.base import Base
 
@@ -66,6 +66,18 @@ class ScreeningLog(Base):
     threshold_used: Mapped[float | None] = mapped_column(Float, nullable=True)
     list_sync_ids: Mapped[list[uuid.UUID] | None] = mapped_column(
         ARRAY(UUID(as_uuid=True)), nullable=True
+    )
+    # Set when the screening was one row of a batch (ADR 0005)
+    batch_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("screening_batch.id", name="screening_log_batch_id_fkey"),
+        nullable=True,
+        index=True,
+    )
+
+    # lazy="raise": async code must load hits explicitly (selectinload)
+    hits: Mapped[list["ScreeningHit"]] = relationship(
+        order_by="ScreeningHit.rank", lazy="raise", viewonly=True
     )
 
 

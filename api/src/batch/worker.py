@@ -1,0 +1,263 @@
+"""
+Background worker for batch screening (ADR 0005).
+
+A Postgres-backed queue — no Redis/Celery (CLAUDE.md rule 5):
+- a batch is claimed with UPDATE ... WHERE id = (SELECT ... FOR UPDATE SKIP LOCKED),
+  so several API processes can run workers safely;
+- rows are processed in chunks with a commit (and heartbeat) per chunk, so
+  progress is visible and a restarted worker resumes where it stopped;
+- a RUNNING batch whose heartbeat is older than BATCH_STALE_AFTER_S is
+  considered abandoned and claimed again.
+
+All DB access is async; only the CPU-bound scoring runs in a thread (rule 4).
+"""
+
+import asyncio
+import contextlib
+import logging
+import time
+import uuid
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from src.batch.mapping import extract_fields
+from src.batch.models import BatchRow, BatchStatus, RowStatus, ScreeningBatch
+from src.batch.schemas import ColumnMapping
+from src.config import settings
+from src.screening import matcher
+from src.screening.matcher import NameIndex
+from src.screening.service import (
+    build_screening_log,
+    get_name_index,
+    lock_live_entries,
+)
+
+logger = logging.getLogger(__name__)
+
+
+async def claim_next_batch(session: AsyncSession) -> uuid.UUID | None:
+    stale_before = datetime.now(UTC) - timedelta(seconds=settings.batch_stale_after_s)
+    candidate = (
+        select(ScreeningBatch.id)
+        .where(
+            or_(
+                ScreeningBatch.status == BatchStatus.QUEUED,
+                and_(
+                    ScreeningBatch.status == BatchStatus.RUNNING,
+                    ScreeningBatch.heartbeat_at < stale_before,
+                ),
+            )
+        )
+        .order_by(ScreeningBatch.queued_at)
+        .limit(1)
+        .with_for_update(skip_locked=True)
+        .scalar_subquery()
+    )
+    claimed = (
+        await session.execute(
+            update(ScreeningBatch)
+            .where(ScreeningBatch.id == candidate)
+            .values(
+                status=BatchStatus.RUNNING,
+                heartbeat_at=func.now(),
+                started_at=func.coalesce(ScreeningBatch.started_at, func.now()),
+            )
+            .returning(ScreeningBatch.id)
+        )
+    ).scalar_one_or_none()
+    await session.commit()
+    return claimed
+
+
+def _skip_reason(fields_name: str, raw_cells: object) -> str | None:
+    if fields_name and matcher.normalise(fields_name):
+        return None
+    if isinstance(raw_cells, list) and not any(raw_cells):
+        return "Blank row"
+    if fields_name:
+        return "Name has no letters or digits"
+    return "No name in the mapped column(s)"
+
+
+async def _process_chunk(
+    session: AsyncSession,
+    batch: ScreeningBatch,
+    rows: list[BatchRow],
+    mapping: ColumnMapping,
+    index: NameIndex,
+    threshold: float,
+) -> None:
+    to_screen: list[tuple[BatchRow, str, str]] = []  # (row, name, normalised)
+    for row in rows:
+        fields = (
+            extract_fields(row.cells, mapping)
+            if isinstance(row.cells, list)
+            else dict(row.cells)
+        )
+        reason = _skip_reason(fields["name"], row.cells)
+        row.cells = fields  # keep only mapped fields from now on
+        if reason:
+            row.status = RowStatus.SKIPPED
+            row.skip_reason = reason
+            batch.skipped_count += 1
+        else:
+            to_screen.append((row, fields["name"], matcher.normalise(fields["name"])))
+
+    if to_screen:
+        # Each distinct name is scored once, then fanned out to its rows
+        unique = list(dict.fromkeys(norm for _, _, norm in to_screen))
+        t0 = time.monotonic()
+        outcomes = await asyncio.to_thread(index.match_many, unique, threshold)
+        per_row_ms = int((time.monotonic() - t0) * 1000 / len(to_screen))
+        by_name = dict(zip(unique, outcomes, strict=True))
+
+        live_ids = await lock_live_entries(
+            session, (h.entry.entry_id for o in outcomes for h in o.hits)
+        )
+        logs, all_hits, links = [], [], []
+        for row, name, norm in to_screen:
+            outcome = by_name[norm]
+            log, hits = build_screening_log(
+                external_id=row.cells.get("record_id") or f"row {row.row_number}",
+                queried_name=name,
+                outcome=outcome,
+                index=index,
+                threshold=threshold,
+                duration_ms=per_row_ms,
+                live_ids=live_ids,
+            )
+            log.id = uuid.uuid4()
+            log.batch_id = batch.id
+            for hit in hits:
+                hit.screening_log_id = log.id
+            logs.append(log)
+            all_hits.extend(hits)
+            links.append((row, log.id))
+            batch.screened_count += 1
+            if outcome.hits:
+                batch.hit_row_count += 1
+                batch.hit_count += len(outcome.hits)
+
+        # No ORM relationship ties these tables together, so insert the logs
+        # first, then the hits and row updates that reference them.
+        session.add_all(logs)
+        await session.flush()
+        session.add_all(all_hits)
+        for row, log_id in links:
+            row.screening_log_id = log_id
+            row.status = RowStatus.SCREENED
+
+    batch.heartbeat_at = datetime.now(UTC)
+    await session.commit()
+
+
+async def process_batch(
+    session: AsyncSession, batch_id: uuid.UUID, stop: asyncio.Event | None = None
+) -> None:
+    """Screen every PENDING row of a claimed batch, resuming if interrupted."""
+    batch = await session.get(ScreeningBatch, batch_id)
+    if batch is None or batch.column_mapping is None:
+        return
+    mapping = ColumnMapping.model_validate(batch.column_mapping)
+
+    # The index is fixed for the whole run, so one run never mixes list versions.
+    # A resumed run may use newer lists; both versions are then recorded.
+    index = await get_name_index(session)
+    threshold = batch.threshold_used or settings.screening_threshold
+    versions = set(batch.list_sync_ids or []) | set(index.list_sync_ids.values())
+    batch.list_sync_ids = sorted(versions) or None
+    batch.engine_version = matcher.ENGINE_VERSION
+    batch.threshold_used = threshold
+    await session.commit()
+
+    while True:
+        if stop is not None and stop.is_set():
+            # Shutting down: hand the batch back so the next start resumes it
+            batch.status = BatchStatus.QUEUED
+            await session.commit()
+            return
+        rows = list(
+            (
+                await session.execute(
+                    select(BatchRow)
+                    .where(
+                        BatchRow.batch_id == batch_id,
+                        BatchRow.status == RowStatus.PENDING,
+                    )
+                    .order_by(BatchRow.row_number)
+                    .limit(settings.batch_chunk_size)
+                )
+            ).scalars()
+        )
+        if not rows:
+            break
+        await _process_chunk(session, batch, rows, mapping, index, threshold)
+
+    batch.status = BatchStatus.COMPLETED
+    batch.finished_at = datetime.now(UTC)
+    await session.commit()
+
+
+async def _fail(
+    session_factory: async_sessionmaker[AsyncSession],
+    batch_id: uuid.UUID,
+    exc: BaseException,
+) -> None:
+    async with session_factory() as session:
+        batch = await session.get(ScreeningBatch, batch_id)
+        if batch is not None:
+            batch.status = BatchStatus.FAILED
+            batch.error = f"{type(exc).__name__}: {exc}"[:2000]
+            batch.finished_at = datetime.now(UTC)
+            await session.commit()
+
+
+async def purge_unstarted(session: AsyncSession) -> None:
+    """Delete uploads never started within the TTL (their rows hold raw data)."""
+    cutoff = datetime.now(UTC) - timedelta(hours=settings.batch_unstarted_ttl_hours)
+    await session.execute(
+        delete(ScreeningBatch).where(
+            ScreeningBatch.status == BatchStatus.UPLOADED,
+            ScreeningBatch.created_at < cutoff,
+        )
+    )
+    await session.commit()
+
+
+async def run_once(
+    session_factory: async_sessionmaker[AsyncSession],
+    stop: asyncio.Event | None = None,
+) -> bool:
+    """Claim and process one batch. Returns False when the queue is empty."""
+    async with session_factory() as session:
+        batch_id = await claim_next_batch(session)
+    if batch_id is None:
+        return False
+    try:
+        async with session_factory() as session:
+            await process_batch(session, batch_id, stop)
+    except Exception as exc:
+        logger.exception("Batch %s failed", batch_id)
+        await _fail(session_factory, batch_id, exc)
+    return True
+
+
+async def run_worker(
+    session_factory: async_sessionmaker[AsyncSession], stop: asyncio.Event
+) -> None:
+    logger.info("Batch worker started")
+    while not stop.is_set():
+        worked = False
+        try:
+            worked = await run_once(session_factory, stop)
+            if not worked:
+                async with session_factory() as session:
+                    await purge_unstarted(session)
+        except Exception:
+            logger.exception("Batch worker loop error")
+        if not worked:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), settings.batch_poll_interval_s)
+    logger.info("Batch worker stopped")
