@@ -73,6 +73,11 @@ class ScreeningBatch(Base):
     # reuse the previous mapping.
     header_signature: Mapped[str] = mapped_column(String(64), index=True)
     column_mapping: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    # Header-based suggestion when the batch started; tells a deliberately
+    # unmapped column from one the suggester did not recognise (ADR 0005)
+    suggested_mapping: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB, nullable=True
+    )
 
     # Reconciliation: total_rows = screened + skipped + error (+ pending)
     total_rows: Mapped[int] = mapped_column(Integer)

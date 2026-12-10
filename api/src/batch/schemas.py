@@ -95,6 +95,8 @@ class BatchDetailResponse(BatchSummaryResponse):
     # Only while UPLOADED: what the user needs to confirm the mapping
     suggested_mapping: ColumnMapping | None
     mapping_reused_from: uuid.UUID | None  # batch whose mapping was suggested
+    # Fields added to a reused mapping because their column is newly recognised
+    mapping_additions: list[str]
     preview_rows: list[list[str]]
     # Once started
     pending_count: int

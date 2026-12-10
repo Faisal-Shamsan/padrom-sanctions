@@ -155,6 +155,7 @@ async def start_batch(
         )
 
     batch.column_mapping = body.mapping.model_dump()
+    batch.suggested_mapping = suggest_mapping(batch.headers).model_dump()
     batch.status = BatchStatus.QUEUED
     batch.queued_at = datetime.now(UTC)
     await session.commit()
@@ -241,13 +242,51 @@ def _stale_warning(versions: list[ListVersion]) -> str | None:
     )
 
 
+_NAME_FIELDS = frozenset({"full_name", "first_name", "last_name"})
+
+
+def merge_reused_mapping(
+    previous: ColumnMapping,
+    previous_suggestion: ColumnMapping | None,
+    fresh: ColumnMapping,
+) -> tuple[ColumnMapping, list[str]]:
+    """
+    Fill gaps in a reused mapping with columns the suggester newly recognises.
+
+    A field the previous suggestion already proposed for the same column was
+    removed on purpose and stays unmapped. Name fields are never changed.
+    """
+    merged = previous.model_dump()
+    old = previous_suggestion.model_dump() if previous_suggestion else {}
+    used = set(previous.used_columns())
+    additions = []
+    for field, column in fresh.model_dump().items():
+        if (
+            column is None
+            or field in _NAME_FIELDS
+            or merged[field] is not None
+            or column in used
+            or (previous_suggestion is not None and old.get(field) == column)
+        ):
+            continue
+        merged[field] = column
+        used.add(column)
+        additions.append(field)
+    return ColumnMapping.model_validate(merged), additions
+
+
 async def _suggestion(
     session: AsyncSession, batch: ScreeningBatch
-) -> tuple[ColumnMapping, uuid.UUID | None]:
+) -> tuple[ColumnMapping, uuid.UUID | None, list[str]]:
     """Reuse the mapping of the last started batch with the same layout."""
+    fresh = suggest_mapping(batch.headers)
     previous = (
         await session.execute(
-            select(ScreeningBatch.id, ScreeningBatch.column_mapping)
+            select(
+                ScreeningBatch.id,
+                ScreeningBatch.column_mapping,
+                ScreeningBatch.suggested_mapping,
+            )
             .where(
                 ScreeningBatch.header_signature == batch.header_signature,
                 ScreeningBatch.column_mapping.is_not(None),
@@ -257,9 +296,18 @@ async def _suggestion(
             .limit(1)
         )
     ).first()
-    if previous is not None:
-        return ColumnMapping.model_validate(previous.column_mapping), previous.id
-    return suggest_mapping(batch.headers), None
+    if previous is None:
+        return fresh, None, []
+    merged, additions = merge_reused_mapping(
+        ColumnMapping.model_validate(previous.column_mapping),
+        (
+            ColumnMapping.model_validate(previous.suggested_mapping)
+            if previous.suggested_mapping
+            else None
+        ),
+        fresh,
+    )
+    return merged, previous.id, additions
 
 
 async def get_batch_detail(
@@ -271,9 +319,10 @@ async def get_batch_detail(
 
     suggested: ColumnMapping | None = None
     reused_from: uuid.UUID | None = None
+    additions: list[str] = []
     preview: list[list[str]] = []
     if batch.status == BatchStatus.UPLOADED:
-        suggested, reused_from = await _suggestion(session, batch)
+        suggested, reused_from, additions = await _suggestion(session, batch)
         preview = [
             list(cells)
             for cells in (
@@ -303,6 +352,7 @@ async def get_batch_detail(
         ),
         suggested_mapping=suggested,
         mapping_reused_from=reused_from,
+        mapping_additions=additions,
         preview_rows=preview,
         pending_count=batch.total_rows - done,
         list_versions=versions,

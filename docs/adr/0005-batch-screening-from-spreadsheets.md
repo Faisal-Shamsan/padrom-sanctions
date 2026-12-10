@@ -39,6 +39,18 @@ Mapping suggestions are produced by the API from English and Romanian header
 synonyms (e.g. `nume`, `denumire`, `prenume`, `CNP`, `CUI`, `tip persoana` with
 PF/PJ → PERSON/ENTITY). The UI only presents and confirms them (CLAUDE.md rule 3).
 
+**Re-uploads of the same layout** (same header signature) are pre-filled with the
+mapping last confirmed for that layout. To tell a column the user deliberately
+left unmapped from one the suggester did not recognise at the time, the
+header-based suggestion is stored on the batch (`suggested_mapping`) when it
+starts. On reuse, an unmapped field is filled from today's suggestion only if
+that batch's stored suggestion did not already propose the same column (so it is
+newly recognised), the column is free, and the field is not a name field (the
+name source is never changed silently). For batches without a stored suggestion
+every such gap is filled. Filled fields are returned as `mapping_additions` and
+highlighted in the UI; the user confirms the mapping as always. This matters for
+data minimisation: a CNP column left out on purpose is not re-proposed.
+
 ### Background execution without new infrastructure
 - A **Postgres-backed job queue**: an asyncio worker started in FastAPI's
   `lifespan` claims `QUEUED` batches with `SELECT … FOR UPDATE SKIP LOCKED`.

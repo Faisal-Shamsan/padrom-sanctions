@@ -188,6 +188,8 @@ export interface BatchDetail extends BatchSummary {
   column_mapping: ColumnMapping | null;
   suggested_mapping: ColumnMapping | null;
   mapping_reused_from: string | null;
+  /** Fields added to a reused mapping because their column is newly recognised. */
+  mapping_additions: (keyof ColumnMapping)[];
   preview_rows: string[][];
   pending_count: number;
   list_versions: ListVersion[];

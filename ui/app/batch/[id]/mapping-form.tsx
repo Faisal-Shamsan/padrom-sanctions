@@ -139,6 +139,15 @@ export function MappingForm({ batch }: { batch: BatchDetail }) {
               ? "Pre-filled from the last file with the same columns. Check it before starting."
               : "Pre-filled from the column headers. Check it before starting."}{" "}
             Only the columns you map are kept once screening starts.
+            {batch.mapping_additions.length > 0 && (
+              <span className="mt-2 block rounded border border-amber-200 bg-amber-50 p-2 text-amber-900">
+                Newly recognised and added:{" "}
+                {batch.mapping_additions
+                  .map((key) => FIELDS.find((f) => f.key === key)?.label ?? key)
+                  .join(", ")}
+                . Clear the field if this column should not be screened.
+              </span>
+            )}
           </CardDescription>
         </CardHeader>
         <CardContent>

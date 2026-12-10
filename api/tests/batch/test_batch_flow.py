@@ -259,6 +259,44 @@ async def test_same_layout_reuses_previous_mapping(
 
 
 @pytest.mark.asyncio
+async def test_deliberately_unmapped_column_is_not_re_proposed(
+    client: AsyncClient, lists: None
+) -> None:
+    # The suggestion proposed the CNP column; the user removed it on purpose
+    without_cnp = {k: v for k, v in MAPPING.items() if k != "national_id"}
+    first = await _upload(client)
+    await client.post(
+        f"/v1/batch/{first['batch_id']}/start", json={"mapping": without_cnp}
+    )
+    second = await _upload(client)
+    suggested = {k: v for k, v in second["suggested_mapping"].items() if v is not None}
+    assert suggested == without_cnp
+    assert second["mapping_additions"] == []
+
+
+@pytest.mark.asyncio
+async def test_newly_recognised_column_is_added_to_reused_mapping(
+    client: AsyncClient, lists: None, db_session: AsyncSession
+) -> None:
+    without_cnp = {k: v for k, v in MAPPING.items() if k != "national_id"}
+    first = await _upload(client)
+    await client.post(
+        f"/v1/batch/{first['batch_id']}/start", json={"mapping": without_cnp}
+    )
+    # As if the batch had started before the CNP header was recognised
+    await db_session.execute(
+        update(ScreeningBatch)
+        .where(ScreeningBatch.id == uuid.UUID(first["batch_id"]))
+        .values(suggested_mapping={**MAPPING, "national_id": None})
+    )
+
+    second = await _upload(client)
+    suggested = {k: v for k, v in second["suggested_mapping"].items() if v is not None}
+    assert suggested == MAPPING
+    assert second["mapping_additions"] == ["national_id"]
+
+
+@pytest.mark.asyncio
 async def test_export_refused_until_finished(client: AsyncClient) -> None:
     batch = await _upload(client)
     response = await client.get(f"/v1/batch/{batch['batch_id']}/export")
