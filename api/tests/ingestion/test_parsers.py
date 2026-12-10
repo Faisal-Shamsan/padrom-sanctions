@@ -67,11 +67,11 @@ UN_INDIVIDUAL = """<?xml version="1.0" encoding="UTF-8"?>
       <THIRD_NAME>OMAR</THIRD_NAME>
       <FOURTH_NAME></FOURTH_NAME>
       <INDIVIDUAL_ALIAS>
-        <QUALITY>Good quality</QUALITY>
+        <QUALITY>Good</QUALITY>
         <ALIAS_NAME>A H OMAR</ALIAS_NAME>
       </INDIVIDUAL_ALIAS>
       <INDIVIDUAL_ALIAS>
-        <QUALITY>Low quality</QUALITY>
+        <QUALITY>Low</QUALITY>
         <ALIAS_NAME>Unknown alias</ALIAS_NAME>
       </INDIVIDUAL_ALIAS>
     </INDIVIDUAL>
@@ -87,8 +87,12 @@ UN_ENTITY = """<?xml version="1.0" encoding="UTF-8"?>
       <DATAID>456</DATAID>
       <FIRST_NAME>TERROR FINANCE INC</FIRST_NAME>
       <ENTITY_ALIAS>
-        <QUALITY>Good quality</QUALITY>
+        <QUALITY>a.k.a.</QUALITY>
         <ALIAS_NAME>TFI</ALIAS_NAME>
+      </ENTITY_ALIAS>
+      <ENTITY_ALIAS>
+        <QUALITY>f.k.a.</QUALITY>
+        <ALIAS_NAME>Old Finance Inc</ALIAS_NAME>
       </ENTITY_ALIAS>
     </ENTITY>
   </ENTITIES>
@@ -248,4 +252,5 @@ def test_un_parser_handles_entities() -> None:
     e = entities[0]
     assert e.primary_name == "TERROR FINANCE INC"
     assert e.external_id == "456"
-    assert "TFI" in e.aliases
+    # Real feed qualities: a.k.a. / f.k.a. are kept (ADR 0004)
+    assert e.aliases == ["TFI", "Old Finance Inc"]

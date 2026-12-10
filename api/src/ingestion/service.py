@@ -37,6 +37,21 @@ class _ParsedEntry:
     raw_xml: str = ""
 
 
+# UN alias qualities kept for matching. The feed uses "Good", "a.k.a." and
+# "f.k.a."; "Low" marks weak aliases, which are not screened (ADR 0004).
+UN_ALIAS_QUALITIES = frozenset({"good", "a.k.a.", "f.k.a."})
+
+
+def _un_aliases(element: ET.Element, tag: str) -> list[str]:
+    aliases: list[str] = []
+    for alias_el in element.iter(tag):
+        quality = alias_el.findtext("QUALITY", "").strip().lower()
+        alias_name = alias_el.findtext("ALIAS_NAME", "").strip()
+        if quality in UN_ALIAS_QUALITIES and alias_name:
+            aliases.append(alias_name)
+    return list(dict.fromkeys(aliases))
+
+
 def _ns_tag(tag: str, ns: str) -> str:
     """Wrap tag with namespace prefix if namespace is non-empty."""
     return f"{{{ns}}}{tag}" if ns else tag
@@ -135,12 +150,7 @@ def _parse_un_xml(xml_text: str) -> list[_ParsedEntry]:
         if not primary_name:
             continue
 
-        aliases: list[str] = []
-        for alias_el in individual.iter("INDIVIDUAL_ALIAS"):
-            quality = alias_el.findtext("QUALITY", "").strip()
-            alias_name = alias_el.findtext("ALIAS_NAME", "").strip()
-            if quality == "Good quality" and alias_name:
-                aliases.append(alias_name)
+        aliases = _un_aliases(individual, "INDIVIDUAL_ALIAS")
 
         raw_xml = ET.tostring(individual, encoding="unicode")
         entries.append(
@@ -163,12 +173,7 @@ def _parse_un_xml(xml_text: str) -> list[_ParsedEntry]:
         if not primary_name:
             continue
 
-        aliases = []
-        for alias_el in entity_el.iter("ENTITY_ALIAS"):
-            quality = alias_el.findtext("QUALITY", "").strip()
-            alias_name = alias_el.findtext("ALIAS_NAME", "").strip()
-            if quality == "Good quality" and alias_name:
-                aliases.append(alias_name)
+        aliases = _un_aliases(entity_el, "ENTITY_ALIAS")
 
         raw_xml = ET.tostring(entity_el, encoding="unicode")
         entries.append(

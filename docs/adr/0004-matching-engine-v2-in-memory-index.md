@@ -52,9 +52,18 @@ cheap.
 - `entity_type` is read from `subjectType` accepting both `code="person"` /
   `classificationCode="P"` (the real EU format) and `code="P"`. Previously only
   `code="P"` was recognised, so every real EU person was stored as `ENTITY`.
-- UN parsing is unchanged: only `Good quality` aliases are kept. Excluding
-  low-quality aliases is consistent with OFAC's position on weak AKAs and is
-  recorded here so it is a conscious decision, not an accident.
+- **UN alias fix (amended 2026-12-10).** The UN parser kept only aliases whose
+  `QUALITY` was `Good quality`, a value that appears only in our test fixture.
+  The real feed uses `Good`, `Low`, `a.k.a.` and `f.k.a.` (live counts: 1 530,
+  620, 587, 17), so **no UN entry had any alias** (0 of 1 008). Aliases with
+  quality `Good`, `a.k.a.` or `f.k.a.` are now kept (case-insensitive,
+  de-duplicated). `Low` aliases remain excluded, consistent with OFAC's position
+  on weak AKAs; this is a conscious decision, not an accident.
+  Evidence (engine 2.1.0, threshold 0.85): screening each of the 2 134 kept
+  aliases as a query finds its own UN entry **2 134/2 134 (100 %)**, up from
+  426/2 134 (20.0 %). Indexed names 31 436 → 33 518. False positives in the
+  harness are unchanged (400 Romanian person names: 13; 800 generated Romanian
+  company names: 16). Fixtures now use the real quality values.
 
 ### One engine for single and batch screening
 - A process-local **`NameIndex`** is built from all `sanction_entry` rows: each
