@@ -64,7 +64,8 @@ _SYNONYMS: dict[str, frozenset[str]] = {
         "jurisdiction",
     }),
     "national_id": frozenset({
-        "cnp", "cui", "cif", "cod fiscal", "cod unic de inregistrare",
+        "cnp", "cui", "cif", "cnp cui", "cui cnp", "cnp cif", "cod fiscal",
+        "cod unic de inregistrare",
         "cod identificare fiscala", "national id", "tax id", "id number",
         "nr inregistrare", "numar de inregistrare", "registration number",
         "personal number", "vat number",

@@ -146,6 +146,12 @@ def test_suggest_company_layout() -> None:
     )
 
 
+def test_combined_identifier_header() -> None:
+    assert suggest_mapping(["Denumire", "CNP/CUI"]) == ColumnMapping(
+        full_name=0, national_id=1
+    )
+
+
 def test_nume_alone_is_full_name() -> None:
     assert suggest_mapping(["Nume", "Oras"]) == ColumnMapping(full_name=0)
 
