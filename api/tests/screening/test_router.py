@@ -19,7 +19,7 @@ async def sanctioned_entry(db_session: AsyncSession) -> SanctionEntry:
     entry = SanctionEntry(
         source_list="EU",
         external_id="EU-TEST-001",
-        entity_type="P",
+        entity_type="PERSON",
         primary_name="Viktor Bout",
         aliases=["Victor Bout", "Viktor Anatolyevich Bout"],
         raw_xml="<test/>",
