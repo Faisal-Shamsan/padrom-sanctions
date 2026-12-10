@@ -166,6 +166,41 @@ def test_eu_parser_keeps_every_strong_name() -> None:
     assert e.aliases == ["Abdelhamid Abou Zeid", "Youcef Adel", "Abou Abdellah"]
 
 
+EU_MULTILINGUAL = """<?xml version="1.0" encoding="UTF-8"?>
+<export>
+  <sanctionEntity logicalId="EU-006">
+    <subjectType code="person" classificationCode="P"/>
+    <nameAlias strong="true"
+               wholeName="Vladimir Vladimirovitj PUTIN" nameLanguage="SV"/>
+    <nameAlias strong="true"
+               wholeName="Vladimir Vladimirovich POUTINE" nameLanguage="FR"/>
+    <nameAlias strong="true"
+               wholeName="Vladimir Vladimirovich PUTIN" nameLanguage=""/>
+    <nameAlias strong="true"
+               wholeName="Владимир Владимирович ПУТИН" nameLanguage=""/>
+  </sanctionEntity>
+</export>"""
+
+
+def test_eu_parser_prefers_english_or_unmarked_name_as_primary() -> None:
+    # Shape of the live EU entry; v1 kept only the last (Cyrillic) name
+    e = _parse_eu_xml(EU_MULTILINGUAL)[0]
+    assert e.primary_name == "Vladimir Vladimirovich PUTIN"
+    assert e.aliases == [
+        "Vladimir Vladimirovitj PUTIN",
+        "Vladimir Vladimirovich POUTINE",
+        "Владимир Владимирович ПУТИН",
+    ]
+
+
+def test_eu_parser_prefers_en_over_unmarked() -> None:
+    xml = EU_MULTILINGUAL.replace(
+        'wholeName="Vladimir Vladimirovich POUTINE" nameLanguage="FR"',
+        'wholeName="Vladimir PUTIN" nameLanguage="EN"',
+    )
+    assert _parse_eu_xml(xml)[0].primary_name == "Vladimir PUTIN"
+
+
 def test_eu_parser_reads_real_subject_type_format() -> None:
     # Real files: code="person" classificationCode="P" (not code="P")
     e = _parse_eu_xml(EU_MULTIPLE_STRONG_NAMES)[0]

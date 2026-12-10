@@ -65,11 +65,13 @@ def _parse_eu_xml(xml_text: str) -> list[_ParsedEntry]:
         )
         entity_type = "PERSON" if codes & {"p", "person"} else "ENTITY"
 
-        # ADR 0004: keep every name. The first strong name is primary; all other
-        # names (strong or weak) become aliases. Most EU names are strong="true",
-        # so overwriting the primary would silently drop sanctioned spellings.
-        primary_name: str | None = None
+        # ADR 0004: keep every name — all of them are matched. Most EU names are
+        # strong="true" in many languages; the primary (the label reviewers see)
+        # is the first strong English name, else the first strong name with no
+        # language, else the first strong name, else the first name.
         names: list[str] = []
+        strong_by_lang: dict[str, str] = {}
+        first_strong: str | None = None
 
         for name_alias in entity.iter(_ns_tag("nameAlias", ns)):
             whole_name = name_alias.get("wholeName", "").strip()
@@ -81,14 +83,20 @@ def _parse_eu_xml(xml_text: str) -> list[_ParsedEntry]:
             if not name:
                 continue
 
-            if primary_name is None and name_alias.get("strong") == "true":
-                primary_name = name
+            if name_alias.get("strong") == "true":
+                first_strong = first_strong or name
+                lang = name_alias.get("nameLanguage", "").strip().upper()
+                strong_by_lang.setdefault(lang, name)
             names.append(name)
 
         if not names:
             continue
-        if primary_name is None:
-            primary_name = names[0]
+        primary_name = (
+            strong_by_lang.get("EN")
+            or strong_by_lang.get("")
+            or first_strong
+            or names[0]
+        )
 
         # De-duplicate (order preserved) and exclude the primary name itself
         aliases = [n for n in dict.fromkeys(names) if n != primary_name]
