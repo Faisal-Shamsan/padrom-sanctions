@@ -6,13 +6,22 @@ persists the screening with its hit evidence (ADR 0004, ADR 0006).
 import asyncio
 import time
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config import settings
 from src.ingestion.models import ListSync, SanctionEntry
+from src.review.models import HitDecision
+from src.review.priors import (
+    PriorKey,
+    Subject,
+    find_prior_decisions,
+    prior_key,
+    subject_for,
+)
+from src.review.service import decisions_by_id
 from src.screening import matcher
 from src.screening.matcher import Hit, IndexedEntry, MatchOutcome, NameIndex
 from src.screening.models import MatchResult, ScreeningHit, ScreeningLog
@@ -20,6 +29,7 @@ from src.screening.schemas import (
     HistoryItem,
     HistoryResponse,
     MatchedEntry,
+    PriorDecision,
     ScreeningRequest,
     ScreeningResponse,
 )
@@ -73,6 +83,7 @@ async def get_name_index(session: AsyncSession) -> NameIndex:
             SanctionEntry.entity_type,
             SanctionEntry.primary_name,
             SanctionEntry.aliases,
+            SanctionEntry.content_sha256,
         )
     )
     triples = [
@@ -83,6 +94,7 @@ async def get_name_index(session: AsyncSession) -> NameIndex:
                 external_id=r.external_id,
                 entity_type=r.entity_type,
                 primary_name=r.primary_name,
+                content_sha256=r.content_sha256,
             ),
             r.primary_name,
             list(r.aliases),
@@ -131,9 +143,13 @@ def build_screening_log(
     threshold: float,
     duration_ms: int,
     live_ids: set[uuid.UUID],
+    subject: Subject,
+    priors: Mapping[PriorKey, uuid.UUID],
 ) -> tuple[ScreeningLog, list[ScreeningHit]]:
+    """Build (not add) the log and hit rows; ids are assigned client-side."""
     top = outcome.hits[0] if outcome.hits else None
     log = ScreeningLog(
+        id=uuid.uuid4(),
         external_id=external_id,
         queried_name=queried_name,
         result=MatchResult.POTENTIAL_MATCH if top else MatchResult.NO_MATCH,
@@ -146,24 +162,37 @@ def build_screening_log(
         engine_version=matcher.ENGINE_VERSION,
         threshold_used=threshold,
         list_sync_ids=sorted(index.list_sync_ids.values()) or None,
+        subject_key=subject.key,
+        subject_hash=subject.hash,
     )
-    hits = [
-        ScreeningHit(
-            rank=rank,
-            score=hit.score,
-            matched_name=hit.matched_name,
-            matched_name_kind=hit.matched_name_kind.value,
-            source_list=hit.entry.source_list,
-            list_external_id=hit.entry.external_id,
-            entity_type=hit.entry.entity_type,
-            primary_name=hit.entry.primary_name,
-            list_sync_id=index.list_sync_ids.get(hit.entry.source_list),
-            sanction_entry_id=(
-                hit.entry.entry_id if hit.entry.entry_id in live_ids else None
-            ),
+    hits = []
+    for rank, hit in enumerate(outcome.hits, start=1):
+        key = prior_key(
+            subject,
+            hit.entry.source_list,
+            hit.entry.external_id,
+            hit.entry.content_sha256,
         )
-        for rank, hit in enumerate(outcome.hits, start=1)
-    ]
+        hits.append(
+            ScreeningHit(
+                id=uuid.uuid4(),
+                screening_log_id=log.id,
+                rank=rank,
+                score=hit.score,
+                matched_name=hit.matched_name,
+                matched_name_kind=hit.matched_name_kind.value,
+                source_list=hit.entry.source_list,
+                list_external_id=hit.entry.external_id,
+                entity_type=hit.entry.entity_type,
+                primary_name=hit.entry.primary_name,
+                list_sync_id=index.list_sync_ids.get(hit.entry.source_list),
+                sanction_entry_id=(
+                    hit.entry.entry_id if hit.entry.entry_id in live_ids else None
+                ),
+                entry_content_hash=hit.entry.content_sha256,
+                prior_decision_id=priors.get(key) if key else None,
+            )
+        )
     return log, hits
 
 
@@ -176,11 +205,13 @@ async def record_screening(
     index: NameIndex,
     threshold: float,
     duration_ms: int,
-) -> ScreeningLog:
+    subject: Subject,
+) -> tuple[ScreeningLog, list[ScreeningHit]]:
     """Add a screening_log row and its screening_hit rows. Does not commit."""
     live_ids = await lock_live_entries(
         session, (h.entry.entry_id for h in outcome.hits)
     )
+    priors = await find_prior_decisions(session, [subject]) if outcome.hits else {}
     log, hits = build_screening_log(
         external_id=external_id,
         queried_name=queried_name,
@@ -189,13 +220,13 @@ async def record_screening(
         threshold=threshold,
         duration_ms=duration_ms,
         live_ids=live_ids,
+        subject=subject,
+        priors=priors,
     )
     session.add(log)
-    await session.flush()  # assigns log.id
-    for hit in hits:
-        hit.screening_log_id = log.id
+    await session.flush()  # log before the hits that reference it
     session.add_all(hits)
-    return log
+    return log, hits
 
 
 # ---------------------------------------------------------------------------
@@ -203,8 +234,23 @@ async def record_screening(
 # ---------------------------------------------------------------------------
 
 
-def _to_matched_entry(hit: Hit) -> MatchedEntry:
+def to_prior_decision(decision: HitDecision) -> PriorDecision:
+    return PriorDecision(
+        decision_id=decision.id,
+        decision=decision.decision,
+        reason_code=decision.reason_code,
+        comment=decision.comment,
+        decided_by=decision.decided_by,
+        decided_at=decision.decided_at,
+    )
+
+
+def _to_matched_entry(
+    hit: Hit, row: ScreeningHit, prior: HitDecision | None
+) -> MatchedEntry:
     return MatchedEntry(
+        hit_id=row.id,
+        prior_decision=to_prior_decision(prior) if prior else None,
         entry_id=hit.entry.entry_id,
         primary_name=hit.entry.primary_name,
         source_list=hit.entry.source_list,
@@ -226,7 +272,7 @@ async def screen(session: AsyncSession, body: ScreeningRequest) -> ScreeningResp
     )
     duration_ms = int((time.monotonic() - t0) * 1000)
 
-    log = await record_screening(
+    log, hit_rows = await record_screening(
         session,
         external_id=body.external_id,
         queried_name=body.name,
@@ -234,10 +280,19 @@ async def screen(session: AsyncSession, body: ScreeningRequest) -> ScreeningResp
         index=index,
         threshold=threshold,
         duration_ms=duration_ms,
+        subject=subject_for(body.external_id, {"name": body.name}),
     )
     await session.commit()
 
-    hits = [_to_matched_entry(h) for h in outcome.hits]
+    priors = await decisions_by_id(
+        session, (r.prior_decision_id for r in hit_rows if r.prior_decision_id)
+    )
+    hits = [
+        _to_matched_entry(
+            h, row, priors.get(row.prior_decision_id) if row.prior_decision_id else None
+        )
+        for h, row in zip(outcome.hits, hit_rows, strict=True)
+    ]
     return ScreeningResponse(
         screening_id=log.id,
         external_id=body.external_id,

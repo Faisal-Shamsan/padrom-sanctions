@@ -22,6 +22,8 @@ class SanctionEntry(Base):
     primary_name: Mapped[str] = mapped_column(Text, index=True)
     aliases: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False)
     raw_xml: Mapped[str] = mapped_column(Text)
+    # SHA-256 of raw_xml: detects changes to an entry between syncs (ADR 0006)
+    content_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     synced_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

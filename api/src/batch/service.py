@@ -9,12 +9,18 @@ import hashlib
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, insert, select
+from sqlalchemy import ColumnElement, Select, and_, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from src.batch.mapping import header_signature, suggest_mapping
-from src.batch.models import BatchRow, BatchStatus, RowStatus, ScreeningBatch
+from src.batch.models import (
+    BatchRow,
+    BatchStatus,
+    ReviewFilter,
+    RowStatus,
+    ScreeningBatch,
+)
 from src.batch.parser import parse_upload
 from src.batch.schemas import (
     BatchDetailResponse,
@@ -25,12 +31,21 @@ from src.batch.schemas import (
     BatchSummaryResponse,
     ColumnMapping,
     ListVersion,
+    ReviewCounts,
     StartBatchRequest,
 )
 from src.config import settings
 from src.ingestion.models import ListSync, SanctionEntry
-from src.screening.models import MatchResult, ScreeningLog
-from src.screening.service import current_list_sync_ids
+from src.review.models import NEEDS_REVIEW, HitDecision, ReviewStatus, review_status
+from src.review.service import (
+    decisions_by_id,
+    hit_review_status_query,
+    latest_decisions,
+    review_counts_for_logs,
+    to_response,
+)
+from src.screening.models import MatchResult, ScreeningHit, ScreeningLog
+from src.screening.service import current_list_sync_ids, to_prior_decision
 
 PREVIEW_ROWS = 20
 
@@ -272,6 +287,7 @@ async def get_batch_detail(
         ]
 
     versions = await _list_versions(session, batch)
+    review = await _review_counts(session, batch.id)
     done = batch.screened_count + batch.skipped_count + batch.error_count
     return BatchDetailResponse(
         **_summary_fields(batch),
@@ -296,6 +312,47 @@ async def get_batch_detail(
         queued_at=batch.queued_at,
         started_at=batch.started_at,
         error=batch.error,
+        review=review,
+    )
+
+
+def _rows_with_hit_status(
+    batch_id: uuid.UUID, statuses: tuple[ReviewStatus, ...]
+) -> Select[tuple[uuid.UUID]]:
+    """Screening logs of this batch with at least one hit in one of `statuses`."""
+    hit_status = hit_review_status_query().subquery()
+    return (
+        select(hit_status.c.screening_log_id)
+        .join(ScreeningLog, ScreeningLog.id == hit_status.c.screening_log_id)
+        .where(
+            ScreeningLog.batch_id == batch_id,
+            hit_status.c.review_status.in_([s.value for s in statuses]),
+        )
+    )
+
+
+async def _review_counts(session: AsyncSession, batch_id: uuid.UUID) -> ReviewCounts:
+    counts = await review_counts_for_logs(
+        session,
+        ScreeningHit.screening_log_id.in_(
+            select(ScreeningLog.id).where(ScreeningLog.batch_id == batch_id)
+        ),
+    )
+    rows_needing_review = (
+        await session.execute(
+            select(func.count()).select_from(
+                _rows_with_hit_status(batch_id, NEEDS_REVIEW).distinct().subquery()
+            )
+        )
+    ).scalar_one()
+    return ReviewCounts(
+        open=counts[ReviewStatus.OPEN],
+        needs_info=counts[ReviewStatus.NEEDS_INFO],
+        previously_cleared=counts[ReviewStatus.PREVIOUSLY_CLEARED],
+        false_positive=counts[ReviewStatus.FALSE_POSITIVE],
+        true_match=counts[ReviewStatus.TRUE_MATCH],
+        needs_review=sum(counts[s] for s in NEEDS_REVIEW),
+        rows_needing_review=rows_needing_review,
     )
 
 
@@ -305,6 +362,7 @@ async def get_rows(
     *,
     only_hits: bool,
     status: RowStatus | None,
+    review: ReviewFilter | None = None,
     page: int,
     page_size: int,
 ) -> BatchRowsResponse:
@@ -318,6 +376,8 @@ async def get_rows(
         stmt = stmt.join(
             ScreeningLog, ScreeningLog.id == BatchRow.screening_log_id
         ).where(ScreeningLog.result == MatchResult.POTENTIAL_MATCH)
+    if review is not None:
+        stmt = stmt.where(_review_filter(batch_id, review))
 
     total = (
         await session.execute(select(func.count()).select_from(stmt.subquery()))
@@ -346,6 +406,12 @@ async def get_rows(
         ).scalars()
     }
 
+    hits = [h for log in logs.values() for h in log.hits]
+    latest = await latest_decisions(session, (h.id for h in hits))
+    priors = await decisions_by_id(
+        session, (h.prior_decision_id for h in hits if h.prior_decision_id)
+    )
+
     items = []
     for row in rows:
         log = logs.get(row.screening_log_id) if row.screening_log_id else None
@@ -360,6 +426,7 @@ async def get_rows(
                 best_score=log.best_score if log else None,
                 hits=[
                     BatchHitResponse(
+                        hit_id=h.id,
                         rank=h.rank,
                         score=h.score,
                         matched_name=h.matched_name,
@@ -368,9 +435,43 @@ async def get_rows(
                         list_external_id=h.list_external_id,
                         entity_type=h.entity_type,
                         primary_name=h.primary_name,
+                        **_review_fields(h, latest, priors),
                     )
                     for h in (log.hits if log else [])
                 ],
             )
         )
     return BatchRowsResponse(items=items, total=total, page=page, page_size=page_size)
+
+
+def _review_filter(batch_id: uuid.UUID, review: ReviewFilter) -> ColumnElement[bool]:
+    log_id = BatchRow.screening_log_id
+    if review == ReviewFilter.NEEDS_REVIEW:
+        return log_id.in_(_rows_with_hit_status(batch_id, NEEDS_REVIEW))
+    if review == ReviewFilter.PREVIOUSLY_CLEARED:
+        return log_id.in_(
+            _rows_with_hit_status(batch_id, (ReviewStatus.PREVIOUSLY_CLEARED,))
+        )
+    if review == ReviewFilter.TRUE_MATCH:
+        return log_id.in_(_rows_with_hit_status(batch_id, (ReviewStatus.TRUE_MATCH,)))
+    # RESOLVED: has hits, and none of them still needs review
+    return and_(
+        log_id.in_(_rows_with_hit_status(batch_id, tuple(ReviewStatus))),
+        log_id.not_in(_rows_with_hit_status(batch_id, NEEDS_REVIEW)),
+    )
+
+
+def _review_fields(
+    hit: ScreeningHit,
+    latest: dict[uuid.UUID, HitDecision],
+    priors: dict[uuid.UUID, HitDecision],
+) -> dict[str, object]:
+    own = latest.get(hit.id)
+    prior = priors.get(hit.prior_decision_id) if hit.prior_decision_id else None
+    return {
+        "review_status": review_status(
+            own.decision if own else None, prior.decision if prior else None
+        ),
+        "latest_decision": to_response(own) if own else None,
+        "prior_decision": to_prior_decision(prior) if prior else None,
+    }

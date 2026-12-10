@@ -67,6 +67,10 @@ class ScreeningLog(Base):
     list_sync_ids: Mapped[list[uuid.UUID] | None] = mapped_column(
         ARRAY(UUID(as_uuid=True)), nullable=True
     )
+    # Who was screened, for carrying review decisions over to rescreens
+    # (ADR 0006). subject_key is NULL when there is no stable record id.
+    subject_key: Mapped[str | None] = mapped_column(Text, nullable=True, index=True)
+    subject_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Set when the screening was one row of a batch (ADR 0005)
     batch_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
@@ -114,6 +118,18 @@ class ScreeningHit(Base):
     primary_name: Mapped[str] = mapped_column(Text, nullable=False)
     list_sync_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("list_sync.id"), nullable=True
+    )
+    entry_content_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Latest decision on an equivalent earlier hit, linked at screening time
+    # (ADR 0006). use_alter: hit_decision also references screening_hit.
+    prior_decision_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "hit_decision.id",
+            name="screening_hit_prior_decision_id_fkey",
+            use_alter=True,
+        ),
+        nullable=True,
     )
     # Live link while the entry still exists; nulled by re-sync
     sanction_entry_id: Mapped[uuid.UUID | None] = mapped_column(

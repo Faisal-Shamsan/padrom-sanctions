@@ -219,6 +219,9 @@ async def _sync_one_list(
                 primary_name=entry.primary_name,
                 aliases=entry.aliases,
                 raw_xml=entry.raw_xml,
+                content_sha256=hashlib.sha256(
+                    entry.raw_xml.encode("utf-8")
+                ).hexdigest(),
             )
             for entry in parsed
         ]

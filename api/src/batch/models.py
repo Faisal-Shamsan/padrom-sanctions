@@ -35,6 +35,15 @@ class BatchStatus(StrEnum):
     FAILED = "FAILED"
 
 
+class ReviewFilter(StrEnum):
+    """Row filters on the results page (ADR 0006)."""
+
+    NEEDS_REVIEW = "needs_review"  # a hit is open or needs more information
+    PREVIOUSLY_CLEARED = "previously_cleared"  # a hit carries an earlier clearance
+    TRUE_MATCH = "true_match"  # a hit was confirmed
+    RESOLVED = "resolved"  # has hits, none needing review
+
+
 class RowStatus(StrEnum):
     PENDING = "PENDING"
     SCREENED = "SCREENED"

@@ -9,7 +9,22 @@ class ScreeningRequest(BaseModel):
     name: str
 
 
+class PriorDecision(BaseModel):
+    """A review decision (ADR 0006)."""
+
+    decision_id: uuid.UUID
+    decision: str  # FALSE_POSITIVE | TRUE_MATCH | NEEDS_INFO
+    reason_code: str | None
+    comment: str | None
+    decided_by: str
+    decided_at: datetime
+
+
 class MatchedEntry(BaseModel):
+    hit_id: uuid.UUID  # use with /v1/review/hits/{hit_id}/decisions
+    # Latest decision on an equivalent earlier hit (same counterparty, same
+    # unchanged list entry); None if never reviewed or anything changed
+    prior_decision: PriorDecision | None
     entry_id: uuid.UUID
     primary_name: str
     source_list: str

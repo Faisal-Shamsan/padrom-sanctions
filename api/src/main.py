@@ -10,6 +10,7 @@ from src.batch.worker import run_worker
 from src.config import settings
 from src.database import AsyncSessionLocal
 from src.ingestion import router as ingestion_router
+from src.review.router import router as review_router
 from src.screening import router as screening_router
 
 
@@ -46,6 +47,7 @@ app.add_middleware(
 app.include_router(ingestion_router, prefix="/v1/ingest")
 app.include_router(screening_router, prefix="/v1/screen")
 app.include_router(batch_router, prefix="/v1/batch")
+app.include_router(review_router, prefix="/v1/review")
 
 
 @app.get("/health", tags=["ops"])

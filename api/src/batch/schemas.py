@@ -4,6 +4,9 @@ from typing import Any, Self
 
 from pydantic import BaseModel, Field, model_validator
 
+from src.review.schemas import DecisionResponse
+from src.screening.schemas import PriorDecision
+
 
 class ColumnMapping(BaseModel):
     """Column indexes (0-based) for each field; None = not in the file."""
@@ -70,6 +73,18 @@ class BatchListResponse(BaseModel):
     items: list[BatchSummaryResponse]
 
 
+class ReviewCounts(BaseModel):
+    """Hits per review status (ADR 0006)."""
+
+    open: int
+    needs_info: int
+    previously_cleared: int
+    false_positive: int
+    true_match: int
+    needs_review: int  # open + needs_info
+    rows_needing_review: int
+
+
 class BatchDetailResponse(BatchSummaryResponse):
     file_sha256: str
     file_size_bytes: int
@@ -90,9 +105,11 @@ class BatchDetailResponse(BatchSummaryResponse):
     queued_at: datetime | None
     started_at: datetime | None
     error: str | None
+    review: ReviewCounts
 
 
 class BatchHitResponse(BaseModel):
+    hit_id: uuid.UUID
     rank: int
     score: float
     matched_name: str
@@ -101,6 +118,9 @@ class BatchHitResponse(BaseModel):
     list_external_id: str
     entity_type: str
     primary_name: str
+    review_status: str
+    latest_decision: DecisionResponse | None  # on this hit
+    prior_decision: PriorDecision | None  # carried over from an earlier screening
 
 
 class BatchRowResponse(BaseModel):

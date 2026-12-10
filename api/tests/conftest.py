@@ -24,6 +24,7 @@ from sqlalchemy.pool import NullPool
 
 import src.batch.models  # noqa: F401 — registers models in metadata
 import src.ingestion.models  # noqa: F401
+import src.review.models  # noqa: F401
 import src.screening.models  # noqa: F401
 from src.base import Base
 from src.main import app

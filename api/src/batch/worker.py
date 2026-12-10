@@ -18,6 +18,7 @@ import logging
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -26,6 +27,7 @@ from src.batch.mapping import extract_fields
 from src.batch.models import BatchRow, BatchStatus, RowStatus, ScreeningBatch
 from src.batch.schemas import ColumnMapping
 from src.config import settings
+from src.review.priors import Subject, find_prior_decisions, subject_for
 from src.screening import matcher
 from src.screening.matcher import NameIndex
 from src.screening.service import (
@@ -69,6 +71,18 @@ async def claim_next_batch(session: AsyncSession) -> uuid.UUID | None:
     ).scalar_one_or_none()
     await session.commit()
     return claimed
+
+
+# Mapped fields that identify the counterparty for carrying decisions over
+_SUBJECT_FIELDS = ("name", "date_of_birth", "national_id", "country", "entity_type")
+
+
+def _subject(fields: dict[str, Any]) -> Subject:
+    """Rows without a mapped record id get no key: row numbers are not stable."""
+    return subject_for(
+        fields.get("record_id"),
+        {f: str(fields[f]) for f in _SUBJECT_FIELDS if fields.get(f)},
+    )
 
 
 def _skip_reason(fields_name: str, raw_cells: object) -> str | None:
@@ -116,6 +130,10 @@ async def _process_chunk(
         live_ids = await lock_live_entries(
             session, (h.entry.entry_id for o in outcomes for h in o.hits)
         )
+        subjects = {row.id: _subject(row.cells) for row, _, _ in to_screen}
+        hit_subjects = [subjects[r.id] for r, _, n in to_screen if by_name[n].hits]
+        priors = await find_prior_decisions(session, hit_subjects)
+
         logs, all_hits, links = [], [], []
         for row, name, norm in to_screen:
             outcome = by_name[norm]
@@ -127,11 +145,10 @@ async def _process_chunk(
                 threshold=threshold,
                 duration_ms=per_row_ms,
                 live_ids=live_ids,
+                subject=subjects[row.id],
+                priors=priors,
             )
-            log.id = uuid.uuid4()
             log.batch_id = batch.id
-            for hit in hits:
-                hit.screening_log_id = log.id
             logs.append(log)
             all_hits.extend(hits)
             links.append((row, log.id))

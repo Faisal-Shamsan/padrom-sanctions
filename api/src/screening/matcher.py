@@ -60,6 +60,7 @@ class IndexedEntry:
     external_id: str
     entity_type: str
     primary_name: str
+    content_sha256: str | None = None  # detects list-entry changes (ADR 0006)
 
 
 @dataclass(frozen=True)

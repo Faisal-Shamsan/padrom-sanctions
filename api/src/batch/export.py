@@ -20,6 +20,8 @@ from sqlalchemy.orm import selectinload
 from src.batch import service
 from src.batch.models import BatchRow, BatchStatus, RowStatus
 from src.batch.schemas import BatchDetailResponse
+from src.review.models import HitDecision, review_status
+from src.review.service import decisions_by_id, latest_decisions
 from src.screening.models import MatchResult, ScreeningHit, ScreeningLog
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -56,7 +58,30 @@ class _ExportRow:
     hits: list[ScreeningHit]
 
 
-async def _load_rows(session: AsyncSession, batch_id: uuid.UUID) -> list[_ExportRow]:
+@dataclass(frozen=True)
+class _Decisions:
+    latest: dict[uuid.UUID, HitDecision]  # hit id -> decision in force
+    prior: dict[uuid.UUID, HitDecision]  # decision id -> carried-over decision
+
+    def for_hit(
+        self, hit: ScreeningHit
+    ) -> tuple[HitDecision | None, HitDecision | None]:
+        own = self.latest.get(hit.id)
+        prior = self.prior.get(hit.prior_decision_id) if hit.prior_decision_id else None
+        return own, prior
+
+
+def _describe(decision: HitDecision) -> str:
+    parts = [decision.decision]
+    if decision.reason_code:
+        parts.append(f"({decision.reason_code})")
+    parts.append(f"by {decision.decided_by} on {_timestamp(decision.decided_at)}")
+    return " ".join(parts)
+
+
+async def _load_rows(
+    session: AsyncSession, batch_id: uuid.UUID
+) -> tuple[list[_ExportRow], _Decisions]:
     rows = (
         (
             await session.execute(
@@ -92,10 +117,19 @@ async def _load_rows(session: AsyncSession, batch_id: uuid.UUID) -> list[_Export
                 hits=list(log.hits) if log else [],
             )
         )
-    return result
+    hits = [h for r in result for h in r.hits]
+    decisions = _Decisions(
+        latest=await latest_decisions(session, (h.id for h in hits)),
+        prior=await decisions_by_id(
+            session, (h.prior_decision_id for h in hits if h.prior_decision_id)
+        ),
+    )
+    return result, decisions
 
 
-def _render(detail: BatchDetailResponse, rows: list[_ExportRow]) -> bytes:
+def _render(
+    detail: BatchDetailResponse, rows: list[_ExportRow], decisions: _Decisions
+) -> bytes:
     from openpyxl import Workbook
     from openpyxl.cell import WriteOnlyCell
     from openpyxl.styles import Font
@@ -159,6 +193,16 @@ def _render(detail: BatchDetailResponse, rows: list[_ExportRow]) -> bytes:
         ["Rows with potential matches", detail.hit_row_count],
         ["Potential matches (hits)", detail.hit_count],
         ["", ""],
+        ["Review (at export time)", ""],
+        ["Hits needing review", detail.review.needs_review],
+        ["  of which open", detail.review.open],
+        ["  of which waiting for information", detail.review.needs_info],
+        ["Hits previously cleared (earlier false positive)",
+         detail.review.previously_cleared],
+        ["Hits decided false positive", detail.review.false_positive],
+        ["Hits confirmed true match", detail.review.true_match],
+        ["Rows needing review", detail.review.rows_needing_review],
+        ["", ""],
         ["Note", "A potential match is not a confirmed match. Every hit needs human "
                  "review before any action is taken."],
     ]  # fmt: skip
@@ -201,12 +245,17 @@ def _render(detail: BatchDetailResponse, rows: list[_ExportRow]) -> bytes:
         ["Row", "Name screened"]
         + [title for _, title in used_fields]
         + ["Rank", "Score", "List primary name", "Matched list name", "Matched via",
-           "List", "List reference", "Listed as",
-           "Decision", "Reason", "Reviewer", "Review date", "Comment"]
+           "List", "List reference", "Listed as", "Review status",
+           "Decision", "Reason", "Reviewer", "Review date (UTC)", "Comment",
+           "Prior decision (earlier screening)"]
     )  # fmt: skip
     hits_body: list[list[object]] = []
     for r in rows:
         for h in r.hits:
+            own, prior = decisions.for_hit(h)
+            status = review_status(
+                own.decision if own else None, prior.decision if prior else None
+            )
             hits_body.append(
                 [r.row_number, r.fields.get("name", "")]
                 + [r.fields.get(key, "") for key, _ in used_fields]
@@ -219,7 +268,13 @@ def _render(detail: BatchDetailResponse, rows: list[_ExportRow]) -> bytes:
                     h.source_list,
                     h.list_external_id,
                     h.entity_type.title(),
-                    "", "", "", "", "",
+                    status.value,
+                    own.decision if own else "",
+                    (own.reason_code or "") if own else "",
+                    own.decided_by if own else "",
+                    _timestamp(own.decided_at) if own else "",
+                    (own.comment or "") if own else "",
+                    _describe(prior) if prior else "",
                 ]
             )  # fmt: skip
     sheet(
@@ -228,7 +283,7 @@ def _render(detail: BatchDetailResponse, rows: list[_ExportRow]) -> bytes:
         hits_body,
         [7, 32]
         + [16] * len(used_fields)
-        + [6, 8, 36, 36, 11, 6, 16, 10, 16, 18, 16, 12, 40],
+        + [6, 8, 36, 36, 11, 6, 16, 10, 20, 16, 22, 16, 19, 40, 50],
     )
 
     # --- Skipped -----------------------------------------------------------
@@ -248,7 +303,7 @@ async def build_export(session: AsyncSession, batch_id: uuid.UUID) -> tuple[str,
     detail = await service.get_batch_detail(session, batch_id)
     if detail.status not in (BatchStatus.COMPLETED, BatchStatus.FAILED):
         raise service.BatchConflictError("The batch has not finished screening yet.")
-    rows = await _load_rows(session, batch_id)
-    content = await asyncio.to_thread(_render, detail, rows)
+    rows, decisions = await _load_rows(session, batch_id)
+    content = await asyncio.to_thread(_render, detail, rows, decisions)
     stem = detail.filename.rsplit(".", 1)[0][:60] or "batch"
     return f"screening-{stem}-{detail.created_at:%Y%m%d-%H%M}.xlsx", content

@@ -5,7 +5,7 @@ from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.batch import service
-from src.batch.models import RowStatus
+from src.batch.models import ReviewFilter, RowStatus
 from src.batch.parser import FileRejectedError
 from src.batch.schemas import (
     BatchDetailResponse,
@@ -93,6 +93,7 @@ async def get_rows(
     batch_id: uuid.UUID,
     only_hits: bool = Query(default=False),
     status: RowStatus | None = Query(default=None),  # noqa: B008
+    review: ReviewFilter | None = Query(default=None),  # noqa: B008
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
     session: AsyncSession = Depends(get_db),  # noqa: B008
@@ -104,6 +105,7 @@ async def get_rows(
             batch_id,
             only_hits=only_hits,
             status=status,
+            review=review,
             page=page,
             page_size=page_size,
         )
