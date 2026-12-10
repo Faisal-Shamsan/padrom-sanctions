@@ -144,3 +144,16 @@ RO_COMPANIES = (
     "Prima Asigurari SA", "Romconstruct SRL", "Danubius Shipping SRL",
     "Carpathian Energy SA", "Black Sea Trading SRL", "Tehno Service SRL",
 )  # fmt: skip
+
+# Synthetic Romanian companies for --live: stem x activity x legal-form spelling.
+# Presumed innocent, so any hit is a false positive.
+RO_COMPANY_STEMS = (
+    "Agro", "Euro", "Romconstruct", "Danubius", "Carpathian", "Tehno", "Medical",
+    "Prima", "Global", "Trans", "Dacia", "Olt", "Mures", "Banat", "Ardeal",
+    "Delta", "Siret", "Bucegi", "Moldova", "Transilvania",
+)  # fmt: skip
+RO_COMPANY_ACTIVITIES = (
+    "Invest", "Trading", "Construct", "Logistic", "Service", "Impex",
+    "Distributie", "Consulting", "Transport", "Agricultura",
+)  # fmt: skip
+RO_LEGAL_FORM_SPELLINGS = ("{} SRL", "{} S.R.L.", "{} SA", "S.C. {} S.R.L.")

@@ -13,8 +13,11 @@ scoring or thresholds (CLAUDE.md rule 2).
 
 import argparse
 import asyncio
+import hashlib
+import unicodedata
 import uuid
 from collections import defaultdict
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from src.config import settings
@@ -23,7 +26,10 @@ from tests.eval.corpus import (
     CASES,
     LIST,
     RO_COMPANIES,
+    RO_COMPANY_ACTIVITIES,
+    RO_COMPANY_STEMS,
     RO_FIRST_NAMES,
+    RO_LEGAL_FORM_SPELLINGS,
     RO_SURNAMES,
     Case,
 )
@@ -122,29 +128,168 @@ def _print_corpus_report(results: list[CaseResult], threshold: float) -> None:
             print(f"  [{r.case.category}] {r.case.query!r} -> {', '.join(r.hit_ids)}")
 
 
-async def _run_live(threshold: float) -> None:
+# ---------------------------------------------------------------------------
+# Live mode: real list, synthetic queries
+# ---------------------------------------------------------------------------
+
+# Abbreviated legal forms seen at the start or end of real list entity names;
+# used to build "same company, different legal-form spelling" variants.
+_LIVE_FORMS = ("llc", "jsc", "ltd", "sa", "pjsc", "ojsc", "cjsc", "ooo", "ao", "co")
+_SAMPLE = 400
+
+
+def _ascii_fold(text: str) -> str:
+    return "".join(
+        c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c)
+    )
+
+
+def _is_latin_with_diacritics(text: str) -> bool:
+    return text != _ascii_fold(text) and all(
+        "LATIN" in unicodedata.name(c, "") for c in text if c.isalpha()
+    )
+
+
+def _sample(
+    items: Sequence[tuple[str, str]], n: int = _SAMPLE
+) -> list[tuple[str, str]]:
+    """Deterministic sample (stable across runs and engine versions)."""
+    ranked = sorted(set(items), key=lambda i: hashlib.sha256(i[1].encode()).digest())
+    return ranked[:n]
+
+
+def _strip_form(name: str) -> str | None:
+    """The name without a leading/trailing abbreviated legal form, if it has one."""
+    tokens = name.split()
+    if len(tokens) < 3:
+        return None
+    bare = [t.strip(".,\"“”'").lower() for t in tokens]
+    if bare[0] in _LIVE_FORMS:
+        return " ".join(tokens[1:])
+    if bare[-1] in _LIVE_FORMS:
+        return " ".join(tokens[:-1])
+    return None
+
+
+def _dotted_form(name: str) -> str | None:
+    """LLC -> L.L.C. style spelling of the legal form, if the name has one."""
+    tokens = name.split()
+    for i in (0, len(tokens) - 1):
+        bare = tokens[i].strip(".,").lower()
+        if len(tokens) >= 3 and bare in _LIVE_FORMS and len(bare) > 1:
+            dotted = ".".join(bare.upper()) + "."
+            return " ".join(tokens[:i] + [dotted] + tokens[i + 1 :])
+    return None
+
+
+def live_variants(
+    names: Sequence[tuple[str, str, str]],
+) -> dict[str, list[tuple[str, str]]]:
+    """
+    (expected external id, query) pairs derived from real list names.
+
+    `names` holds (external_id, entity_type, name) for every list name.
+    """
+    variants: dict[str, Callable[[str, str], str | None]] = {
+        # Back-office data typed without diacritics
+        "no_diacritics": lambda t, n: (
+            _ascii_fold(n) if _is_latin_with_diacritics(n) else None
+        ),
+        # Same company, legal form omitted or spelled with dots
+        "legal_form_omitted": lambda t, n: _strip_form(n) if t == "ENTITY" else None,
+        "legal_form_dotted": lambda t, n: _dotted_form(n) if t == "ENTITY" else None,
+        # Romanian record of a listed company: "S.C. <name> S.R.L."
+        "ro_legal_form_added": lambda t, n: (
+            f"S.C. {n} S.R.L."
+            if t == "ENTITY"
+            and _strip_form(n) is None
+            and n.isascii()
+            and 2 <= len(n.split()) <= 4
+            else None
+        ),
+    }
+    out: dict[str, list[tuple[str, str]]] = {}
+    for label, make in variants.items():
+        pairs = []
+        for external_id, entity_type, name in names:
+            query = make(entity_type, name)
+            if query and query != name:
+                pairs.append((external_id, query))
+        out[label] = _sample(pairs)
+    return out
+
+
+def ro_company_queries() -> list[str]:
+    return [
+        spelling.format(f"{stem} {activity}")
+        for stem in RO_COMPANY_STEMS
+        for activity in RO_COMPANY_ACTIVITIES
+        for spelling in RO_LEGAL_FORM_SPELLINGS
+    ]
+
+
+async def _load_live() -> tuple[NameIndex, list[tuple[str, str, str]]]:
+    from sqlalchemy import select
+
     from src.database import AsyncSessionLocal, engine
+    from src.ingestion.models import SanctionEntry
     from src.screening.service import get_name_index
 
     async with AsyncSessionLocal() as session:
         index = await get_name_index(session)
+        rows = (
+            await session.execute(
+                select(
+                    SanctionEntry.external_id,
+                    SanctionEntry.entity_type,
+                    SanctionEntry.primary_name,
+                    SanctionEntry.aliases,
+                )
+            )
+        ).all()
     await engine.dispose()
+    names = [
+        (external_id, entity_type, name)
+        for external_id, entity_type, primary, aliases in rows
+        for name in [primary, *(aliases or [])]
+    ]
+    return index, names
 
-    people = [f"{f} {s}" for f in RO_FIRST_NAMES for s in RO_SURNAMES]
-    groups = {"people": people, "companies": list(RO_COMPANIES)}
+
+async def _run_live(threshold: float) -> None:
+    index, names = await _load_live()
     print(
         f"\nLive list — {index.entry_count} entries, {index.name_count} names, "
         f"threshold {threshold}\n"
     )
+
+    print("Recall on variants of real list names (expected entry among hits):")
+    for label, pairs in live_variants(names).items():
+        outcomes = index.match_many([normalise(q) for _, q in pairs], threshold)
+        found = sum(
+            1
+            for (expected, _), o in zip(pairs, outcomes, strict=True)
+            if expected in {h.entry.external_id for h in o.hits}
+        )
+        rate = found / len(pairs) if pairs else 0.0
+        print(f"  {label:<22}{found:>4}/{len(pairs):<4} ({rate:.1%})")
+
+    people = [f"{f} {s}" for f in RO_FIRST_NAMES for s in RO_SURNAMES]
+    groups = {
+        "people": people,
+        "companies": list(RO_COMPANIES),
+        "companies_generated": ro_company_queries(),
+    }
+    print("\nFalse positives on synthetic Romanian counterparties:")
     for label, queries in groups.items():
         outcomes = index.match_many([normalise(q) for q in queries], threshold)
         flagged = [(q, o) for q, o in zip(queries, outcomes, strict=True) if o.hits]
         rate = len(flagged) / len(queries)
-        print(f"{label}: {len(flagged)}/{len(queries)} flagged ({rate:.1%})")
+        print(f"  {label}: {len(flagged)}/{len(queries)} flagged ({rate:.1%})")
         for q, o in flagged[:10]:
             top = o.hits[0]
             print(
-                f"  {q!r} -> {top.entry.primary_name!r} via {top.matched_name!r} "
+                f"    {q!r} -> {top.entry.primary_name!r} via {top.matched_name!r} "
                 f"({top.score:.3f}, {len(o.hits)} hit(s))"
             )
 
