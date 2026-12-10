@@ -1,8 +1,9 @@
 import uuid
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import DateTime, Index, Integer, String, Text, UniqueConstraint, func
-from sqlalchemy.dialects.postgresql import ARRAY, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from src.base import Base
@@ -24,6 +25,10 @@ class SanctionEntry(Base):
     raw_xml: Mapped[str] = mapped_column(Text)
     # SHA-256 of raw_xml: detects changes to an entry between syncs (ADR 0006)
     content_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Public list reference (EU.320.35, QDi.014) and secondary identifiers:
+    # birth dates, nationalities, linked countries (ADR 0008)
+    reference_number: Mapped[str | None] = mapped_column(Text, nullable=True)
+    details: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     synced_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

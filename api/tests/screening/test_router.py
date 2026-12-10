@@ -277,3 +277,81 @@ async def test_index_is_rebuilt_after_a_new_list_version(
         )
     ).json()
     assert [h["external_id"] for h in data["hits"]] == ["EU-NEW"]
+
+
+# ---------------------------------------------------------------------------
+# Secondary identifiers and evidence (ADR 0008)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_hit_carries_list_details_and_evidence(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    db_session.add(
+        SanctionEntry(
+            source_list="EU",
+            external_id="616",
+            entity_type="PERSON",
+            primary_name="Akhter Mohmad",
+            aliases=[],
+            raw_xml="<test/>",
+            reference_number="EU.320.35",
+            details={
+                "birth_dates": [
+                    {
+                        "date": None,
+                        "year": 1963,
+                        "month": None,
+                        "year_from": None,
+                        "year_to": None,
+                        "circa": True,
+                    },
+                ],
+                "nationalities": ["AF"],
+                "countries": ["PK"],
+            },  # fmt: skip
+        )
+    )
+    await db_session.flush()
+
+    data = (
+        await client.post(
+            "/v1/screen/entity",
+            json={
+                "external_id": "C-1",
+                "name": "Akhter Mohmad",
+                "date_of_birth": "17.05.1980",
+                "country": "România",
+                "entity_type": "PERSON",
+            },
+        )
+    ).json()
+    hit = data["hits"][0]
+    assert hit["list_details"] == {
+        "reference_number": "EU.320.35",
+        "birth_dates": ["c. 1963"],
+        "nationalities": ["AF"],
+        "countries": ["PK"],
+    }
+    evidence = hit["evidence"]
+    assert evidence["date_of_birth"]["result"] == "MISMATCH"
+    assert evidence["date_of_birth"]["detail"] == "file 1980-05-17; list: c. 1963"
+    assert evidence["country"]["result"] == "MISMATCH"
+    assert evidence["entity_type"]["result"] == "MATCH"
+    # Evidence informs review only: the hit is still a potential match
+    assert data["result"] == MatchResult.POTENTIAL_MATCH.value
+
+    snapshot = await db_session.get(ScreeningHit, uuid.UUID(hit["hit_id"]))
+    assert snapshot is not None
+    assert snapshot.list_reference_number == "EU.320.35"
+    assert snapshot.list_details is not None
+
+
+@pytest.mark.asyncio
+async def test_optional_identifiers_are_validated(client: AsyncClient) -> None:
+    response = await client.post(
+        "/v1/screen/entity",
+        json={"external_id": "C-1", "name": "X", "entity_type": "COMPANY"},
+    )
+    assert response.status_code == 422

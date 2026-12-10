@@ -23,11 +23,14 @@ from src.review.priors import (
 )
 from src.review.service import decisions_by_id
 from src.screening import matcher
+from src.screening.evidence import evidence_for
 from src.screening.matcher import Hit, IndexedEntry, MatchOutcome, NameIndex
 from src.screening.models import MatchResult, ScreeningHit, ScreeningLog
 from src.screening.schemas import (
+    EvidenceResponse,
     HistoryItem,
     HistoryResponse,
+    ListDetails,
     MatchedEntry,
     PriorDecision,
     ScreeningRequest,
@@ -84,6 +87,8 @@ async def get_name_index(session: AsyncSession) -> NameIndex:
             SanctionEntry.primary_name,
             SanctionEntry.aliases,
             SanctionEntry.content_sha256,
+            SanctionEntry.reference_number,
+            SanctionEntry.details,
         )
     )
     triples = [
@@ -95,6 +100,8 @@ async def get_name_index(session: AsyncSession) -> NameIndex:
                 entity_type=r.entity_type,
                 primary_name=r.primary_name,
                 content_sha256=r.content_sha256,
+                reference_number=r.reference_number,
+                details=r.details,
             ),
             r.primary_name,
             list(r.aliases),
@@ -190,6 +197,8 @@ def build_screening_log(
                     hit.entry.entry_id if hit.entry.entry_id in live_ids else None
                 ),
                 entry_content_hash=hit.entry.content_sha256,
+                list_reference_number=hit.entry.reference_number,
+                list_details=dict(hit.entry.details) if hit.entry.details else None,
                 prior_decision_id=priors.get(key) if key else None,
             )
         )
@@ -246,7 +255,10 @@ def to_prior_decision(decision: HitDecision) -> PriorDecision:
 
 
 def _to_matched_entry(
-    hit: Hit, row: ScreeningHit, prior: HitDecision | None
+    hit: Hit,
+    row: ScreeningHit,
+    prior: HitDecision | None,
+    inputs: Mapping[str, str],
 ) -> MatchedEntry:
     return MatchedEntry(
         hit_id=row.id,
@@ -259,6 +271,10 @@ def _to_matched_entry(
         entity_type=hit.entry.entity_type,
         matched_name=hit.matched_name,
         matched_name_kind=hit.matched_name_kind.value,
+        list_details=ListDetails.build(row.list_reference_number, row.list_details),
+        evidence=EvidenceResponse.build(
+            evidence_for(inputs, row.entity_type, row.list_details)
+        ),
     )
 
 
@@ -280,7 +296,9 @@ async def screen(session: AsyncSession, body: ScreeningRequest) -> ScreeningResp
         index=index,
         threshold=threshold,
         duration_ms=duration_ms,
-        subject=subject_for(body.external_id, {"name": body.name}),
+        subject=subject_for(
+            body.external_id, {"name": body.name, **body.evidence_inputs()}
+        ),
     )
     await session.commit()
 
@@ -289,7 +307,10 @@ async def screen(session: AsyncSession, body: ScreeningRequest) -> ScreeningResp
     )
     hits = [
         _to_matched_entry(
-            h, row, priors.get(row.prior_decision_id) if row.prior_decision_id else None
+            h,
+            row,
+            priors.get(row.prior_decision_id) if row.prior_decision_id else None,
+            body.evidence_inputs(),
         )
         for h, row in zip(outcome.hits, hit_rows, strict=True)
     ]

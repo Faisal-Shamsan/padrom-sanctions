@@ -111,6 +111,12 @@ uv run alembic revision --autogenerate -m "add entity table"
 uv run alembic downgrade -1
 ```
 
+**After upgrading past `cdd1d67add14`** (list reference numbers and entry
+details, ADR 0008), run a list sync (`POST /v1/ingest/sync` or the Sync page).
+The migration does not backfill those columns; until the next sync, evidence
+checks read "unknown". Upgrading past `8c757bb` (normaliser v2, ADR 0007) and
+`d7f36a9` (UN aliases) also needs a sync for UN aliases to be indexed.
+
 ## Adding a shadcn/ui component
 
 ```bash

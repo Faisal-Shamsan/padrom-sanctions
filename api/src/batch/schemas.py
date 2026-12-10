@@ -5,7 +5,7 @@ from typing import Any, Self
 from pydantic import BaseModel, Field, model_validator
 
 from src.review.schemas import DecisionResponse
-from src.screening.schemas import PriorDecision
+from src.screening.schemas import EvidenceResponse, ListDetails, PriorDecision
 
 
 class ColumnMapping(BaseModel):
@@ -120,6 +120,8 @@ class BatchHitResponse(BaseModel):
     list_external_id: str
     entity_type: str
     primary_name: str
+    list_details: ListDetails  # what the list says (ADR 0008)
+    evidence: EvidenceResponse  # file vs list; informs review only
     review_status: str
     latest_decision: DecisionResponse | None  # on this hit
     prior_decision: PriorDecision | None  # carried over from an earlier screening

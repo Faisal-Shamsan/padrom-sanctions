@@ -8,6 +8,7 @@ import httpx
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.ingestion.details import EntryDetails, eu_details, un_details
 from src.ingestion.models import ListSync, SanctionEntry
 from src.ingestion.schemas import (
     ListStatus,
@@ -35,6 +36,8 @@ class _ParsedEntry:
     primary_name: str
     aliases: list[str] = field(default_factory=list)
     raw_xml: str = ""
+    reference_number: str | None = None  # public list reference (ADR 0008)
+    details: EntryDetails | None = None
 
 
 # UN alias qualities kept for matching. The feed uses "Good", "a.k.a." and
@@ -117,6 +120,7 @@ def _parse_eu_xml(xml_text: str) -> list[_ParsedEntry]:
         aliases = [n for n in dict.fromkeys(names) if n != primary_name]
 
         raw_xml = ET.tostring(entity, encoding="unicode")
+        reference, details = eu_details(entity, ns)
         entries.append(
             _ParsedEntry(
                 source_list="EU",
@@ -125,6 +129,8 @@ def _parse_eu_xml(xml_text: str) -> list[_ParsedEntry]:
                 primary_name=primary_name,
                 aliases=aliases,
                 raw_xml=raw_xml,
+                reference_number=reference,
+                details=details,
             )
         )
 
@@ -153,6 +159,7 @@ def _parse_un_xml(xml_text: str) -> list[_ParsedEntry]:
         aliases = _un_aliases(individual, "INDIVIDUAL_ALIAS")
 
         raw_xml = ET.tostring(individual, encoding="unicode")
+        reference, details = un_details(individual)
         entries.append(
             _ParsedEntry(
                 source_list="UN",
@@ -161,6 +168,8 @@ def _parse_un_xml(xml_text: str) -> list[_ParsedEntry]:
                 primary_name=primary_name,
                 aliases=aliases,
                 raw_xml=raw_xml,
+                reference_number=reference,
+                details=details,
             )
         )
 
@@ -176,6 +185,7 @@ def _parse_un_xml(xml_text: str) -> list[_ParsedEntry]:
         aliases = _un_aliases(entity_el, "ENTITY_ALIAS")
 
         raw_xml = ET.tostring(entity_el, encoding="unicode")
+        reference, details = un_details(entity_el)
         entries.append(
             _ParsedEntry(
                 source_list="UN",
@@ -184,6 +194,8 @@ def _parse_un_xml(xml_text: str) -> list[_ParsedEntry]:
                 primary_name=primary_name,
                 aliases=aliases,
                 raw_xml=raw_xml,
+                reference_number=reference,
+                details=details,
             )
         )
 
@@ -227,6 +239,8 @@ async def _sync_one_list(
                 content_sha256=hashlib.sha256(
                     entry.raw_xml.encode("utf-8")
                 ).hexdigest(),
+                reference_number=entry.reference_number,
+                details=dict(entry.details) if entry.details else None,
             )
             for entry in parsed
         ]

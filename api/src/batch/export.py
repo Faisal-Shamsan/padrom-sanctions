@@ -22,6 +22,7 @@ from src.batch.models import BatchRow, BatchStatus, RowStatus
 from src.batch.schemas import BatchDetailResponse
 from src.review.models import HitDecision, review_status
 from src.review.service import decisions_by_id, latest_decisions
+from src.screening import evidence as ev
 from src.screening.models import MatchResult, ScreeningHit, ScreeningLog
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -205,6 +206,10 @@ def _render(
         ["", ""],
         ["Note", "A potential match is not a confirmed match. Every hit needs human "
                  "review before any action is taken."],
+        ["Evidence checks", "DOB, country and type checks compare the file with "
+                            "the list entry to help review. They never change a "
+                            "result or close an alert. Evidence version "
+                            f"{ev.EVIDENCE_VERSION}."],
     ]  # fmt: skip
     sheet("Summary", ["Item", "Value"], summary, [40, 90])
 
@@ -228,7 +233,7 @@ def _render(
                 round(top.score, 4) if top else None,
                 top.primary_name if top else "",
                 top.source_list if top else "",
-                top.list_external_id if top else "",
+                (top.list_reference_number or top.list_external_id) if top else "",
                 round(r.best_score, 4) if r.best_score is not None else None,
                 r.skip_reason or "",
             ]
@@ -245,7 +250,10 @@ def _render(
         ["Row", "Name screened"]
         + [title for _, title in used_fields]
         + ["Rank", "Score", "List primary name", "Matched list name", "Matched via",
-           "List", "List reference", "Listed as", "Review status",
+           "List", "List reference", "List ID", "Listed as",
+           "List date(s) of birth", "List nationality", "List other countries",
+           "DOB check", "DOB detail", "Country check", "Country detail",
+           "Type check", "Review status",
            "Decision", "Reason", "Reviewer", "Review date (UTC)", "Comment",
            "Prior decision (earlier screening)"]
     )  # fmt: skip
@@ -253,6 +261,7 @@ def _render(
     for r in rows:
         for h in r.hits:
             own, prior = decisions.for_hit(h)
+            evidence = ev.evidence_for(r.fields, h.entity_type, h.list_details)
             status = review_status(
                 own.decision if own else None, prior.decision if prior else None
             )
@@ -266,8 +275,19 @@ def _render(
                     h.matched_name,
                     h.matched_name_kind.title(),
                     h.source_list,
+                    h.list_reference_number or "",
                     h.list_external_id,
                     h.entity_type.title(),
+                    "; ".join(
+                        ev.format_birth_date(b) for b in ev.birth_dates(h.list_details)
+                    ),
+                    ", ".join(ev.codes(h.list_details, "nationalities")),
+                    ", ".join(ev.codes(h.list_details, "countries")),
+                    evidence.date_of_birth.result.value,
+                    evidence.date_of_birth.detail,
+                    evidence.country.result.value,
+                    evidence.country.detail,
+                    evidence.entity_type.result.value,
                     status.value,
                     own.decision if own else "",
                     (own.reason_code or "") if own else "",
@@ -283,7 +303,8 @@ def _render(
         hits_body,
         [7, 32]
         + [16] * len(used_fields)
-        + [6, 8, 36, 36, 11, 6, 16, 10, 20, 16, 22, 16, 19, 40, 50],
+        + [6, 8, 36, 36, 11, 6, 14, 12, 10, 24, 14, 14, 11, 40, 11, 40, 11]
+        + [20, 16, 22, 16, 19, 40, 50],
     )
 
     # --- Skipped -----------------------------------------------------------

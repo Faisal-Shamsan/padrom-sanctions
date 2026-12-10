@@ -17,8 +17,9 @@ This module is pure: no database access, no settings. Callers pass the threshold
 import re
 import unicodedata
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -138,6 +139,8 @@ class IndexedEntry:
     entity_type: str
     primary_name: str
     content_sha256: str | None = None  # detects list-entry changes (ADR 0006)
+    reference_number: str | None = None  # public list reference (ADR 0008)
+    details: Mapping[str, Any] | None = None  # birth dates, countries (ADR 0008)
 
 
 @dataclass(frozen=True)

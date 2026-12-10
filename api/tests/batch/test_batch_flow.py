@@ -260,6 +260,40 @@ async def test_same_layout_reuses_previous_mapping(
 
 
 @pytest.mark.asyncio
+async def test_batch_hits_show_evidence_from_the_row(
+    client: AsyncClient, lists: None, db_session: AsyncSession
+) -> None:
+    await db_session.execute(
+        update(SanctionEntry)
+        .where(SanctionEntry.external_id == "EU-BOUT")
+        .values(
+            reference_number="EU.1.23",
+            details={
+                "birth_dates": [{"date": "1967-01-13", "year": 1967, "month": 1,
+                                 "year_from": None, "year_to": None,
+                                 "circa": False}],
+                "nationalities": ["RU"],
+                "countries": [],
+            },
+        )
+    )  # fmt: skip
+    batch = await _upload(client)
+    await client.post(f"/v1/batch/{batch['batch_id']}/start", json={"mapping": MAPPING})
+    await _run_worker(db_session)
+
+    rows = (
+        await client.get(
+            f"/v1/batch/{batch['batch_id']}/rows", params={"only_hits": "true"}
+        )
+    ).json()["items"]
+    hit = rows[0]["hits"][0]
+    assert hit["list_details"]["reference_number"] == "EU.1.23"
+    # The file has no DOB column, but the CNP 1700101123456 is not valid -> unknown
+    assert hit["evidence"]["date_of_birth"]["result"] == "UNKNOWN"
+    assert hit["evidence"]["country"]["result"] == "UNKNOWN"
+
+
+@pytest.mark.asyncio
 async def test_deliberately_unmapped_column_is_not_re_proposed(
     client: AsyncClient, lists: None
 ) -> None:
@@ -391,7 +425,8 @@ async def test_xlsx_upload_and_excel_export(
     header = hits[0]
     hit = dict(zip(header, hits[1], strict=True))
     assert hit["Name screened"] == "Viktor Bout"
-    assert hit["List reference"] == "EU-BOUT"
+    assert hit["List ID"] == "EU-BOUT"
+    assert hit["List reference"] is None  # fixture entry has no public reference
     assert hit["Decision"] is None  # left for the reviewer
 
     skipped = list(report["Skipped"].iter_rows(values_only=True))

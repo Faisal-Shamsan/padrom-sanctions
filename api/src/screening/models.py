@@ -1,6 +1,7 @@
 import uuid
 from datetime import datetime
 from enum import StrEnum
+from typing import Any
 
 from sqlalchemy import (
     DateTime,
@@ -11,7 +12,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.dialects.postgresql import ENUM as PgENUM
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -120,6 +121,9 @@ class ScreeningHit(Base):
         UUID(as_uuid=True), ForeignKey("list_sync.id"), nullable=True
     )
     entry_content_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Public list reference and secondary identifiers as listed (ADR 0008)
+    list_reference_number: Mapped[str | None] = mapped_column(Text, nullable=True)
+    list_details: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     # Latest decision on an equivalent earlier hit, linked at screening time
     # (ADR 0006). use_alter: hit_decision also references screening_hit.
     prior_decision_id: Mapped[uuid.UUID | None] = mapped_column(

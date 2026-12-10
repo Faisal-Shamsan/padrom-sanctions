@@ -44,7 +44,9 @@ from src.review.service import (
     review_counts_for_logs,
     to_response,
 )
+from src.screening.evidence import evidence_for
 from src.screening.models import MatchResult, ScreeningHit, ScreeningLog
+from src.screening.schemas import EvidenceResponse, ListDetails
 from src.screening.service import current_list_sync_ids, to_prior_decision
 
 PREVIEW_ROWS = 20
@@ -465,13 +467,14 @@ async def get_rows(
     items = []
     for row in rows:
         log = logs.get(row.screening_log_id) if row.screening_log_id else None
+        # Unscreened rows still hold every raw cell; never expose those
+        fields = row.cells if isinstance(row.cells, dict) else {}
         items.append(
             BatchRowResponse(
                 row_number=row.row_number,
                 status=row.status,
                 skip_reason=row.skip_reason,
-                # Unscreened rows still hold every raw cell; never expose those
-                fields=row.cells if isinstance(row.cells, dict) else {},
+                fields=fields,
                 result=MatchResult(log.result).value if log else None,
                 best_score=log.best_score if log else None,
                 hits=[
@@ -485,6 +488,12 @@ async def get_rows(
                         list_external_id=h.list_external_id,
                         entity_type=h.entity_type,
                         primary_name=h.primary_name,
+                        list_details=ListDetails.build(
+                            h.list_reference_number, h.list_details
+                        ),
+                        evidence=EvidenceResponse.build(
+                            evidence_for(fields, h.entity_type, h.list_details)
+                        ),
                         **_review_fields(h, latest, priors),
                     )
                     for h in (log.hits if log else [])
