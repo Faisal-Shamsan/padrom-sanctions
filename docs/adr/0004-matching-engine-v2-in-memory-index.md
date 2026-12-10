@@ -1,0 +1,130 @@
+# ADR 0004: Matching engine v2 — in-memory name index, all hits, EU name fix
+
+**Date:** 2026-12-10
+**Status:** Proposed
+**Supersedes (in part):** ADR 0003 — Stage A (SQL trigram pre-filter) and the
+"single highest-scoring entry" result rule. The composite formula and the 0.85
+threshold from ADR 0003 are **kept unchanged**.
+
+## Context
+
+PADROM has asked whether the service can screen a whole spreadsheet of
+counterparties (see ADR 0005). Reviewing the screening path for bulk use exposed
+problems that are tolerable for one name at a time but not for thousands:
+
+1. **EU parser drops names.** `_parse_eu_xml` assigns every `nameAlias` with
+   `strong="true"` to `primary_name`, overwriting the previous one, and never adds
+   the overwritten names to `aliases`. In the EU Financial Sanctions File almost
+   every name variant is `strong="true"`, so for multi-name entities only the
+   *last* name survives. Spellings of sanctioned names are silently never screened.
+2. **Stage A recall gap.** ADR 0003 pre-filters candidates with
+   `similarity(primary_name, q) > 0.3` and does not consider aliases. Once (1) is
+   fixed, many entries are reachable only through an alias, so the gap widens.
+3. **Stage A does not use the index.** pg_trgm indexes support the `%` operator,
+   not a bare `similarity()` call in `WHERE`. ADR 0003's statement that the GIN
+   trigram index "makes this an index scan" is incorrect: every screen is a
+   sequential scan. For batch screening this means one sequential scan and one
+   round trip per row.
+4. **Only one hit is returned.** A common name can legitimately match several
+   list entries. A reviewer must see all of them to clear the alert.
+5. **Near misses are not recorded.** `NO_MATCH` records `score = 0.0`, so there is
+   no data to evaluate the threshold later (ADR 0001 / CLAUDE.md rule 2 require
+   evidence for threshold changes).
+
+The combined EU + UN lists are small — a few thousand entries and tens of
+thousands of name variants (a few MB of strings) — so holding them in memory is
+cheap.
+
+## Decision
+
+### Ingestion (EU parser fix)
+- The **first** `strong="true"` name becomes `primary_name`. If there is no strong
+  name, the first name is used (unchanged behaviour).
+- **Every other name — strong or weak — is stored in `aliases`**, de-duplicated,
+  order preserved.
+- When `wholeName` is empty the name is composed from `firstName`, `middleName`
+  and `lastName` (previously `middleName` was ignored).
+- UN parsing is unchanged: only `Good quality` aliases are kept. Excluding
+  low-quality aliases is consistent with OFAC's position on weak AKAs and is
+  recorded here so it is a conscious decision, not an accident.
+
+### One engine for single and batch screening
+- A process-local **`NameIndex`** is built from all `sanction_entry` rows: each
+  entry's primary name and aliases are normalised **once** with the existing
+  `matcher.normalise()` and de-duplicated.
+- The index is keyed by a **list fingerprint** (the latest `list_sync` id per
+  list, see ADR 0006). Before screening, the service reads the current
+  fingerprint (one cheap query) and rebuilds the index if it changed.
+- `POST /v1/screen/entity` and batch jobs both use this engine. The same input
+  must always give the same result regardless of path.
+
+### Scoring (unchanged)
+- `composite = (JaroWinkler.similarity(q, n) + fuzz.token_sort_ratio(q, n) / 100) / 2`
+  on normalised strings, maximised over an entry's names.
+- Threshold: **`settings.screening_threshold = 0.85` — unchanged.**
+- An exact normalised-name match scores 1.0 (as before). It is served from a
+  dictionary lookup as a fast path; the composite of identical strings is also
+  1.0, so this changes speed, not results.
+
+### Lossless pre-filter (derived, not tunable)
+- Both components lie in [0, 1]. If `JaroWinkler < 2·t − 1` then
+  `composite < ((2·t − 1) + 1) / 2 = t`. So any pair with composite ≥ `t` has
+  JaroWinkler ≥ `2·t − 1` (**0.70** at `t = 0.85`).
+- The engine computes JaroWinkler for all names with
+  `rapidfuzz.process.cdist(..., score_cutoff=2·t − 1, workers=-1)` and computes
+  `token_sort_ratio` only for the survivors.
+- This cut-off is **computed from the threshold**. It is not a separate
+  setting and must never be configured independently. It cannot drop a match
+  the formula would keep; a property test enforces this.
+
+### Results
+- **All** entries whose best name scores ≥ threshold are returned, ranked by
+  score (descending), each with the name that matched and whether it was the
+  primary name or an alias.
+- `best_score` (the highest composite seen, even below threshold) is recorded on
+  every screening.
+- Result tiers are unchanged: any hit → `POTENTIAL_MATCH`; no hit → `NO_MATCH`.
+  There is still no automatic confirmation (ADR 0003 rationale stands).
+
+### Stage A removed
+- The SQL `similarity() > 0.3` pre-filter is **removed**. Under CLAUDE.md rule 2
+  this counts as a change to a matching threshold, which is why it is recorded
+  here before implementation. The trigram index is left in place for now (no
+  migration churn); it may be dropped in a later clean-up.
+
+### Execution
+- CPU-bound scoring runs via `asyncio.to_thread`. The scoring code never touches
+  the database; all DB I/O stays in async code (CLAUDE.md rule 4).
+- The engine carries a version string (`ENGINE_VERSION = "2.0.0"`) recorded on
+  each screening (ADR 0006).
+
+### API contract (additive)
+- `ScreeningResponse` gains `hits: list[MatchedEntry]` and `best_score: float`.
+- `MatchedEntry` gains `external_id`, `entity_type`, `matched_name`,
+  `matched_name_kind` (`PRIMARY` | `ALIAS`).
+- Existing fields keep their meaning: `score` and `matched_entry` describe the
+  **top** hit (`score = 0.0` and `matched_entry = null` when there is no hit).
+
+## Consequences
+
+**Positive**
+- Recall improves: restored EU names and alias-only matches are now found.
+- Reviewers see every candidate match, not just the top one.
+- Bulk screening becomes practical: one in-memory pass instead of one SQL scan
+  per row; scoring is vectorised and multi-core.
+- Near-miss scores are recorded, enabling evidence-based threshold work.
+
+**Negative / accepted trade-offs**
+- **Results change** for some inputs: more `POTENTIAL_MATCH` outcomes (more
+  names screened) and multiple hits per screening. This is the intended effect of
+  fixing a recall bug, but alert volume will rise; the evaluation harness
+  measures it.
+- Each API worker process holds its own copy of the index (a few MB) and rebuilds
+  it after a sync. Acceptable at PoC scale.
+- A re-sync is required after deployment for the EU parser fix to take effect.
+
+**Follow-up**
+- ADR 0005 (batch screening) and ADR 0006 (audit evidence) build on this engine.
+- Normalisation improvements (diacritic folding, Romanian legal forms) and use of
+  secondary identifiers (DOB, nationality) are deliberately **out of scope** and
+  will need their own ADRs with evaluation-harness evidence.
