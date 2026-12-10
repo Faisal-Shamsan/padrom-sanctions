@@ -9,6 +9,10 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.ingestion.models import ListSync, SanctionEntry
 
 # Minimal but structurally valid EU XML for mocking
 EU_XML = """<?xml version="1.0" encoding="UTF-8"?>
@@ -98,3 +102,47 @@ async def test_sync_returns_502_on_download_failure(client: AsyncClient) -> None
         response = await client.post("/v1/ingest/sync")
 
     assert response.status_code == 502
+
+
+EU_XML_EMPTY = """<?xml version="1.0" encoding="UTF-8"?><export></export>"""
+
+
+@pytest.mark.asyncio
+async def test_sync_records_list_versions(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    with patch("src.ingestion.service._download", new_callable=AsyncMock) as mock_dl:
+        mock_dl.side_effect = [EU_XML, UN_XML, EU_XML, UN_XML]
+        first = (await client.post("/v1/ingest/sync")).json()
+        second = (await client.post("/v1/ingest/sync")).json()
+
+    rows = (await db_session.execute(select(ListSync))).scalars().all()
+    assert len(rows) == 4  # one per list per sync
+    eu = [r for r in rows if r.source_list == "EU"]
+    assert {r.entry_count for r in eu} == {2}
+    # Same content -> same hash, but each sync is its own version
+    assert len({r.content_sha256 for r in eu}) == 1
+    first_ids = {r["list_sync_id"] for r in first["results"]}
+    second_ids = {r["list_sync_id"] for r in second["results"]}
+    assert first_ids.isdisjoint(second_ids)
+
+
+@pytest.mark.asyncio
+async def test_empty_feed_is_rejected_and_keeps_existing_list(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    with patch("src.ingestion.service._download", new_callable=AsyncMock) as mock_dl:
+        mock_dl.side_effect = [EU_XML, UN_XML, EU_XML_EMPTY]
+        await client.post("/v1/ingest/sync")
+        response = await client.post("/v1/ingest/sync")
+
+    assert response.status_code == 502
+    assert "zero entries" in response.json()["detail"]
+    count = (
+        await db_session.execute(
+            select(func.count())
+            .select_from(SanctionEntry)
+            .where(SanctionEntry.source_list == "EU")
+        )
+    ).scalar_one()
+    assert count == 2

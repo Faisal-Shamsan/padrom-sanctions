@@ -1,3 +1,4 @@
+import hashlib
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
@@ -7,7 +8,7 @@ import httpx
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.ingestion.models import SanctionEntry
+from src.ingestion.models import ListSync, SanctionEntry
 from src.ingestion.schemas import (
     ListStatus,
     ListSyncResult,
@@ -20,6 +21,10 @@ EU_URL = (
     "content?token=dG9rZW4tMjAxNw"
 )
 UN_URL = "https://scsanctions.un.org/resources/xml/en/consolidated.xml"
+
+
+class EmptyListError(Exception):
+    """A feed parsed to zero entries; replacing the list would wipe it."""
 
 
 @dataclass
@@ -188,6 +193,10 @@ async def _sync_one_list(
     t0 = time.monotonic()
     xml_text = await _download(url)
     parsed = parser(xml_text)
+    if not parsed:
+        # Never replace a list with nothing: every screening would then return
+        # NO_MATCH. A zero-entry feed means a format change or a bad download.
+        raise EmptyListError(f"{source_list} feed parsed to zero entries")
 
     await session.execute(
         delete(SanctionEntry).where(SanctionEntry.source_list == source_list)
@@ -206,6 +215,13 @@ async def _sync_one_list(
             for entry in parsed
         ]
     )
+    # ADR 0006: record the list version this sync produced
+    list_sync = ListSync(
+        source_list=source_list,
+        entry_count=len(parsed),
+        content_sha256=hashlib.sha256(xml_text.encode("utf-8")).hexdigest(),
+    )
+    session.add(list_sync)
     await session.flush()
 
     duration = time.monotonic() - t0
@@ -213,6 +229,7 @@ async def _sync_one_list(
         source_list=source_list,
         inserted=len(parsed),
         duration_seconds=round(duration, 3),
+        list_sync_id=list_sync.id,
     )
 
 

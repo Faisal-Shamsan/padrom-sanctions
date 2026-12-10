@@ -47,6 +47,7 @@ export interface ListSyncResult {
   source_list: string;
   inserted: number;
   duration_seconds: number;
+  list_sync_id: string;
 }
 
 export interface SyncResponse {

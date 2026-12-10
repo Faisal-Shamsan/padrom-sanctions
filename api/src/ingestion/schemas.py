@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime
 
 from pydantic import BaseModel
@@ -7,6 +8,7 @@ class ListSyncResult(BaseModel):
     source_list: str
     inserted: int
     duration_seconds: float
+    list_sync_id: uuid.UUID
 
 
 class SyncResponse(BaseModel):
