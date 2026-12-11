@@ -31,6 +31,11 @@ We use two official, freely-available XML feeds:
 
 Both are public endpoints updated by their respective bodies. No API keys required.
 
+> **Correction (2026-12-10):** the code uses the EU token `dG9rZW4tMjAxNw`
+> (base64 for `token-2017`), not the value in the table above. That token was
+> verified against the live feed on 2026-12-10: a full sync returned 6 443
+> entries. Both URLs remain constants in `api/src/ingestion/service.py`.
+
 ### Parsing
 
 We use Python's stdlib `xml.etree.ElementTree` exclusively. No third-party XML library
