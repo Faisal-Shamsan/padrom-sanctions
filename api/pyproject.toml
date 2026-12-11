@@ -18,10 +18,16 @@ dependencies = [
     "rapidfuzz>=3.9",
     # Async HTTP client — used for downloading EU/UN sanctions XML feeds
     "httpx>=0.27",
+    # Required by rapidfuzz.process.cdist for vectorised scoring (ADR 0004)
+    "numpy>=2.0",
+    # Read .xlsx uploads and write the Excel report for batch screening (ADR 0005)
+    "openpyxl>=3.1",
+    # Hardens XML parsing inside .xlsx files; openpyxl uses it automatically
+    "defusedxml>=0.7",
 ]
 
-[tool.uv]
-dev-dependencies = [
+[dependency-groups]
+dev = [
     "pytest>=8.2",
     "pytest-asyncio>=0.23",
     # testcontainers spins up a real Postgres per test session

@@ -14,6 +14,8 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from src.base import Base
 from src.config import settings
+import src.batch.models  # noqa: F401 — registers batch tables in metadata
+import src.review.models  # noqa: F401 — registers hit_decision in metadata
 import src.ingestion.models  # noqa: F401 — registers SanctionEntry in metadata
 import src.screening.models  # noqa: F401 — registers ScreeningLog in metadata
 

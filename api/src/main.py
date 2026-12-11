@@ -1,14 +1,39 @@
+import asyncio
+import contextlib
+from collections.abc import AsyncIterator
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from src.batch import router as batch_router
+from src.batch.worker import run_worker
 from src.config import settings
+from src.database import AsyncSessionLocal
 from src.ingestion import router as ingestion_router
-from src.screening import router as screening_router
+from src.review.router import router as review_router
+from src.screening.router import router as screening_router
+
+
+@contextlib.asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    """Run the batch worker alongside the API (ADR 0005 — no external queue)."""
+    stop = asyncio.Event()
+    worker = (
+        asyncio.create_task(run_worker(AsyncSessionLocal, stop))
+        if settings.batch_worker_enabled
+        else None
+    )
+    yield
+    stop.set()
+    if worker is not None:
+        await worker
+
 
 app = FastAPI(
     title="PADROM Sanctions Screening API",
     version="0.1.0",
     description="PoC — screens insurance counterparties against EU/UN sanctions lists.",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -21,6 +46,8 @@ app.add_middleware(
 
 app.include_router(ingestion_router, prefix="/v1/ingest")
 app.include_router(screening_router, prefix="/v1/screen")
+app.include_router(batch_router, prefix="/v1/batch")
+app.include_router(review_router, prefix="/v1/review")
 
 
 @app.get("/health", tags=["ops"])

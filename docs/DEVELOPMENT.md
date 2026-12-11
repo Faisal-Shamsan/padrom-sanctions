@@ -62,6 +62,25 @@ uv run pytest tests/ -v
 
 Tests use **testcontainers** — Docker must be running. No separate Postgres needed.
 
+Without Docker, point the suite at any throwaway Postgres 16 database (it needs the
+`pg_trgm` extension available; all test data is rolled back):
+
+```bash
+TEST_DATABASE_URL=postgresql+asyncpg://user@localhost:5432/padrom_test uv run pytest tests/
+```
+
+## Evaluating matching quality
+
+```bash
+cd api
+uv run python -m tests.eval.harness          # labelled corpus: recall + false positives
+uv run python -m tests.eval.harness --live   # + false-positive rate of common Romanian
+                                             #   names against the synced lists (reads DATABASE_URL)
+```
+
+Any change to normalisation, scoring or thresholds needs an ADR backed by this output.
+`tests/eval/test_eval.py` fails if recall drops or false positives rise.
+
 ## Linting & formatting
 
 ```bash
@@ -92,6 +111,12 @@ uv run alembic revision --autogenerate -m "add entity table"
 uv run alembic downgrade -1
 ```
 
+**After upgrading past `cdd1d67add14`** (list reference numbers and entry
+details, ADR 0008), run a list sync (`POST /v1/ingest/sync` or the Sync page).
+The migration does not backfill those columns; until the next sync, evidence
+checks read "unknown". Upgrading past `8c757bb` (normaliser v2, ADR 0007) and
+`d7f36a9` (UN aliases) also needs a sync for UN aliases to be indexed.
+
 ## Adding a shadcn/ui component
 
 ```bash
@@ -108,4 +133,5 @@ Components are added to `ui/components/ui/` and can be imported as `@/components
 | `DATABASE_URL` | api | `postgresql+asyncpg://padrom:padrom@localhost:5432/padrom` | asyncpg DSN |
 | `CORS_ORIGINS` | api | `["http://localhost:3000"]` | Allowed origins (JSON list) |
 | `DEBUG` | api | `false` | Enable SQLAlchemy query echo |
+| `SCREENING_THRESHOLD` | api | `0.85` | Fuzzy-match threshold — **changing it requires an ADR** |
 | `NEXT_PUBLIC_API_URL` | ui | `http://localhost:8000` | API base URL (baked into bundle) |

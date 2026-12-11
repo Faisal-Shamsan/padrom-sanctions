@@ -1,6 +1,6 @@
 # ADR 0003 — Screening Matching Strategy
 
-**Status:** Accepted
+**Status:** Accepted — superseded in part by ADR 0004 (Stage A pre-filter and single-result rule)
 **Date:** 2026-06-11
 **Authors:** PADROM Engineering
 

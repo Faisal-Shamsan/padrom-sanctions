@@ -1,3 +1,4 @@
+import hashlib
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
@@ -7,7 +8,8 @@ import httpx
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.ingestion.models import SanctionEntry
+from src.ingestion.details import EntryDetails, eu_details, un_details
+from src.ingestion.models import ListSync, SanctionEntry
 from src.ingestion.schemas import (
     ListStatus,
     ListSyncResult,
@@ -22,6 +24,10 @@ EU_URL = (
 UN_URL = "https://scsanctions.un.org/resources/xml/en/consolidated.xml"
 
 
+class EmptyListError(Exception):
+    """A feed parsed to zero entries; replacing the list would wipe it."""
+
+
 @dataclass
 class _ParsedEntry:
     source_list: str
@@ -30,6 +36,23 @@ class _ParsedEntry:
     primary_name: str
     aliases: list[str] = field(default_factory=list)
     raw_xml: str = ""
+    reference_number: str | None = None  # public list reference (ADR 0008)
+    details: EntryDetails | None = None
+
+
+# UN alias qualities kept for matching. The feed uses "Good", "a.k.a." and
+# "f.k.a."; "Low" marks weak aliases, which are not screened (ADR 0004).
+UN_ALIAS_QUALITIES = frozenset({"good", "a.k.a.", "f.k.a."})
+
+
+def _un_aliases(element: ET.Element, tag: str) -> list[str]:
+    aliases: list[str] = []
+    for alias_el in element.iter(tag):
+        quality = alias_el.findtext("QUALITY", "").strip().lower()
+        alias_name = alias_el.findtext("ALIAS_NAME", "").strip()
+        if quality in UN_ALIAS_QUALITIES and alias_name:
+            aliases.append(alias_name)
+    return list(dict.fromkeys(aliases))
 
 
 def _ns_tag(tag: str, ns: str) -> str:
@@ -48,34 +71,56 @@ def _parse_eu_xml(xml_text: str) -> list[_ParsedEntry]:
         if not logical_id:
             continue
 
+        # Real EU files use code="person" classificationCode="P"; accept both forms
         subject_type_el = entity.find(f".//{_ns_tag('subjectType', ns)}")
-        code = subject_type_el.get("code", "") if subject_type_el is not None else ""
-        entity_type = "PERSON" if code == "P" else "ENTITY"
+        codes = (
+            {
+                subject_type_el.get("code", "").lower(),
+                subject_type_el.get("classificationCode", "").lower(),
+            }
+            if subject_type_el is not None
+            else set()
+        )
+        entity_type = "PERSON" if codes & {"p", "person"} else "ENTITY"
 
-        primary_name: str | None = None
-        aliases: list[str] = []
+        # ADR 0004: keep every name — all of them are matched. Most EU names are
+        # strong="true" in many languages; the primary (the label reviewers see)
+        # is the first strong English name, else the first strong name with no
+        # language, else the first strong name, else the first name.
+        names: list[str] = []
+        strong_by_lang: dict[str, str] = {}
+        first_strong: str | None = None
 
         for name_alias in entity.iter(_ns_tag("nameAlias", ns)):
             whole_name = name_alias.get("wholeName", "").strip()
-            first_name = name_alias.get("firstName", "").strip()
-            last_name = name_alias.get("lastName", "").strip()
-
-            name = whole_name or " ".join(p for p in [first_name, last_name] if p)
+            parts = [
+                name_alias.get(attr, "").strip()
+                for attr in ("firstName", "middleName", "lastName")
+            ]
+            name = whole_name or " ".join(p for p in parts if p)
             if not name:
                 continue
 
             if name_alias.get("strong") == "true":
-                primary_name = name
-            else:
-                aliases.append(name)
+                first_strong = first_strong or name
+                lang = name_alias.get("nameLanguage", "").strip().upper()
+                strong_by_lang.setdefault(lang, name)
+            names.append(name)
 
-        if primary_name is None:
-            if aliases:
-                primary_name = aliases.pop(0)
-            else:
-                continue
+        if not names:
+            continue
+        primary_name = (
+            strong_by_lang.get("EN")
+            or strong_by_lang.get("")
+            or first_strong
+            or names[0]
+        )
+
+        # De-duplicate (order preserved) and exclude the primary name itself
+        aliases = [n for n in dict.fromkeys(names) if n != primary_name]
 
         raw_xml = ET.tostring(entity, encoding="unicode")
+        reference, details = eu_details(entity, ns)
         entries.append(
             _ParsedEntry(
                 source_list="EU",
@@ -84,6 +129,8 @@ def _parse_eu_xml(xml_text: str) -> list[_ParsedEntry]:
                 primary_name=primary_name,
                 aliases=aliases,
                 raw_xml=raw_xml,
+                reference_number=reference,
+                details=details,
             )
         )
 
@@ -109,14 +156,10 @@ def _parse_un_xml(xml_text: str) -> list[_ParsedEntry]:
         if not primary_name:
             continue
 
-        aliases: list[str] = []
-        for alias_el in individual.iter("INDIVIDUAL_ALIAS"):
-            quality = alias_el.findtext("QUALITY", "").strip()
-            alias_name = alias_el.findtext("ALIAS_NAME", "").strip()
-            if quality == "Good quality" and alias_name:
-                aliases.append(alias_name)
+        aliases = _un_aliases(individual, "INDIVIDUAL_ALIAS")
 
         raw_xml = ET.tostring(individual, encoding="unicode")
+        reference, details = un_details(individual)
         entries.append(
             _ParsedEntry(
                 source_list="UN",
@@ -125,6 +168,8 @@ def _parse_un_xml(xml_text: str) -> list[_ParsedEntry]:
                 primary_name=primary_name,
                 aliases=aliases,
                 raw_xml=raw_xml,
+                reference_number=reference,
+                details=details,
             )
         )
 
@@ -137,14 +182,10 @@ def _parse_un_xml(xml_text: str) -> list[_ParsedEntry]:
         if not primary_name:
             continue
 
-        aliases = []
-        for alias_el in entity_el.iter("ENTITY_ALIAS"):
-            quality = alias_el.findtext("QUALITY", "").strip()
-            alias_name = alias_el.findtext("ALIAS_NAME", "").strip()
-            if quality == "Good quality" and alias_name:
-                aliases.append(alias_name)
+        aliases = _un_aliases(entity_el, "ENTITY_ALIAS")
 
         raw_xml = ET.tostring(entity_el, encoding="unicode")
+        reference, details = un_details(entity_el)
         entries.append(
             _ParsedEntry(
                 source_list="UN",
@@ -153,6 +194,8 @@ def _parse_un_xml(xml_text: str) -> list[_ParsedEntry]:
                 primary_name=primary_name,
                 aliases=aliases,
                 raw_xml=raw_xml,
+                reference_number=reference,
+                details=details,
             )
         )
 
@@ -175,6 +218,10 @@ async def _sync_one_list(
     t0 = time.monotonic()
     xml_text = await _download(url)
     parsed = parser(xml_text)
+    if not parsed:
+        # Never replace a list with nothing: every screening would then return
+        # NO_MATCH. A zero-entry feed means a format change or a bad download.
+        raise EmptyListError(f"{source_list} feed parsed to zero entries")
 
     await session.execute(
         delete(SanctionEntry).where(SanctionEntry.source_list == source_list)
@@ -189,10 +236,22 @@ async def _sync_one_list(
                 primary_name=entry.primary_name,
                 aliases=entry.aliases,
                 raw_xml=entry.raw_xml,
+                content_sha256=hashlib.sha256(
+                    entry.raw_xml.encode("utf-8")
+                ).hexdigest(),
+                reference_number=entry.reference_number,
+                details=dict(entry.details) if entry.details else None,
             )
             for entry in parsed
         ]
     )
+    # ADR 0006: record the list version this sync produced
+    list_sync = ListSync(
+        source_list=source_list,
+        entry_count=len(parsed),
+        content_sha256=hashlib.sha256(xml_text.encode("utf-8")).hexdigest(),
+    )
+    session.add(list_sync)
     await session.flush()
 
     duration = time.monotonic() - t0
@@ -200,6 +259,7 @@ async def _sync_one_list(
         source_list=source_list,
         inserted=len(parsed),
         duration_seconds=round(duration, 3),
+        list_sync_id=list_sync.id,
     )
 
 
