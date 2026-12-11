@@ -1,9 +1,11 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
+import Link from "next/link";
 import { useState } from "react";
 
 import { getHistory } from "@/lib/api";
+import type { HistorySource } from "@/lib/types";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -20,12 +22,19 @@ import {
 
 const PAGE_SIZE = 20;
 
+const SOURCES: { key: HistorySource; label: string }[] = [
+  { key: "single", label: "Single screenings" },
+  { key: "batch", label: "Batch rows" },
+  { key: "all", label: "All" },
+];
+
 export default function HistoryPage() {
   const [page, setPage] = useState(1);
+  const [source, setSource] = useState<HistorySource>("single");
 
   const { data, isLoading, isError, error } = useQuery({
-    queryKey: ["history", page],
-    queryFn: () => getHistory(page, PAGE_SIZE),
+    queryKey: ["history", source, page],
+    queryFn: () => getHistory(page, PAGE_SIZE, source),
     staleTime: 0,
     placeholderData: (prev) => prev,
   });
@@ -39,6 +48,22 @@ export default function HistoryPage() {
         <p className="mt-1 text-sm text-slate-500">
           Audit log of all sanctions screening requests.
         </p>
+      </div>
+
+      <div className="flex gap-2">
+        {SOURCES.map((s) => (
+          <Button
+            key={s.key}
+            size="sm"
+            variant={source === s.key ? "default" : "outline"}
+            onClick={() => {
+              setSource(s.key);
+              setPage(1);
+            }}
+          >
+            {s.label}
+          </Button>
+        ))}
       </div>
 
       {isError && (
@@ -79,6 +104,14 @@ export default function HistoryPage() {
               <TableRow key={item.screening_id}>
                 <TableCell className="font-medium">
                   {item.queried_name}
+                  {item.batch_id && (
+                    <Link
+                      href={`/batch/${item.batch_id}`}
+                      className="ml-2 text-xs font-normal text-slate-400 hover:text-slate-900"
+                    >
+                      batch →
+                    </Link>
+                  )}
                 </TableCell>
                 <TableCell className="text-slate-500">
                   {item.external_id}

@@ -69,6 +69,10 @@ export interface ScreenEntityResponse {
   hits: MatchedEntry[];
   screened_at: string;
   duration_ms: number;
+  /** List versions this screening was checked against. */
+  list_versions: ListVersion[];
+  /** Set when a list is older than LIST_MAX_AGE_DAYS or none is recorded. */
+  stale_list_warning: string | null;
 }
 
 // Review (ADR 0006)
@@ -121,6 +125,8 @@ export interface DecisionHistoryResponse {
 }
 
 // History
+export type HistorySource = "single" | "batch" | "all";
+
 export interface HistoryItem {
   screening_id: string;
   external_id: string;
@@ -129,6 +135,8 @@ export interface HistoryItem {
   score: number;
   screened_at: string;
   duration_ms: number;
+  /** Set when the screening came from a batch. */
+  batch_id: string | null;
 }
 
 export interface HistoryResponse {

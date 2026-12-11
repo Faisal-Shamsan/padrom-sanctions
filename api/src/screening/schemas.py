@@ -1,6 +1,7 @@
 import uuid
 from collections.abc import Mapping
 from datetime import datetime
+from enum import StrEnum
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -101,6 +102,14 @@ class MatchedEntry(BaseModel):
     evidence: EvidenceResponse
 
 
+class ListVersion(BaseModel):
+    list_sync_id: uuid.UUID
+    source_list: str
+    synced_at: datetime
+    entry_count: int
+    stale: bool  # older than LIST_MAX_AGE_DAYS when screened
+
+
 class ScreeningResponse(BaseModel):
     screening_id: uuid.UUID
     external_id: str
@@ -111,6 +120,16 @@ class ScreeningResponse(BaseModel):
     hits: list[MatchedEntry]  # every hit >= threshold, ranked
     screened_at: datetime
     duration_ms: int
+    list_versions: list[ListVersion]  # what this screening was checked against
+    stale_list_warning: str | None  # set when a list is older than LIST_MAX_AGE_DAYS
+
+
+class HistorySource(StrEnum):
+    """Which screenings the history shows (F11)."""
+
+    SINGLE = "single"  # one-off screens from the Screen page / API
+    BATCH = "batch"  # rows of spreadsheet batches
+    ALL = "all"
 
 
 class HistoryItem(BaseModel):
@@ -121,6 +140,7 @@ class HistoryItem(BaseModel):
     score: float
     screened_at: datetime
     duration_ms: int
+    batch_id: uuid.UUID | None  # set when the screening came from a batch
 
 
 class HistoryResponse(BaseModel):

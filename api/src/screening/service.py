@@ -7,6 +7,7 @@ import asyncio
 import time
 import uuid
 from collections.abc import Iterable, Mapping
+from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,7 +31,9 @@ from src.screening.schemas import (
     EvidenceResponse,
     HistoryItem,
     HistoryResponse,
+    HistorySource,
     ListDetails,
+    ListVersion,
     MatchedEntry,
     PriorDecision,
     ScreeningRequest,
@@ -239,6 +242,54 @@ async def record_screening(
 
 
 # ---------------------------------------------------------------------------
+# List versions and freshness (ADR 0006, F8)
+# ---------------------------------------------------------------------------
+
+
+async def list_versions(
+    session: AsyncSession, ids: Iterable[uuid.UUID], *, reference: datetime
+) -> list[ListVersion]:
+    """The given list versions, flagged stale if older than LIST_MAX_AGE_DAYS."""
+    wanted = list(ids)
+    if not wanted:
+        return []
+    syncs = (
+        await session.execute(
+            select(ListSync)
+            .where(ListSync.id.in_(wanted))
+            .order_by(ListSync.source_list, ListSync.synced_at)
+        )
+    ).scalars()
+    max_age = timedelta(days=settings.list_max_age_days)
+    return [
+        ListVersion(
+            list_sync_id=s.id,
+            source_list=s.source_list,
+            synced_at=s.synced_at,
+            entry_count=s.entry_count,
+            stale=reference - s.synced_at > max_age,
+        )
+        for s in syncs
+    ]
+
+
+def stale_warning(versions: list[ListVersion]) -> str | None:
+    if not versions:
+        return (
+            "No sanctions list version is recorded. Run a data sync so results "
+            "state which lists they were screened against."
+        )
+    stale = sorted({v.source_list for v in versions if v.stale})
+    if not stale:
+        return None
+    return (
+        f"The {' and '.join(stale)} list{'s' if len(stale) > 1 else ''} had not been "
+        f"synced for more than {settings.list_max_age_days} days. Re-sync and "
+        "screen again before relying on these results."
+    )
+
+
+# ---------------------------------------------------------------------------
 # Single-entity screening
 # ---------------------------------------------------------------------------
 
@@ -314,6 +365,9 @@ async def screen(session: AsyncSession, body: ScreeningRequest) -> ScreeningResp
         )
         for h, row in zip(outcome.hits, hit_rows, strict=True)
     ]
+    versions = await list_versions(
+        session, index.list_sync_ids.values(), reference=log.screened_at
+    )
     return ScreeningResponse(
         screening_id=log.id,
         external_id=body.external_id,
@@ -324,24 +378,38 @@ async def screen(session: AsyncSession, body: ScreeningRequest) -> ScreeningResp
         hits=hits,
         screened_at=log.screened_at,
         duration_ms=duration_ms,
+        list_versions=versions,
+        stale_list_warning=stale_warning(versions),
     )
 
 
 async def get_history(
-    session: AsyncSession, page: int, page_size: int
+    session: AsyncSession,
+    page: int,
+    page_size: int,
+    source: HistorySource = HistorySource.SINGLE,
 ) -> HistoryResponse:
     offset = (page - 1) * page_size
+    stmt = select(ScreeningLog)
+    if source == HistorySource.SINGLE:
+        stmt = stmt.where(ScreeningLog.batch_id.is_(None))
+    elif source == HistorySource.BATCH:
+        stmt = stmt.where(ScreeningLog.batch_id.is_not(None))
 
-    total_result = await session.execute(select(func.count()).select_from(ScreeningLog))
-    total = total_result.scalar_one()
-
-    rows_result = await session.execute(
-        select(ScreeningLog)
-        .order_by(ScreeningLog.screened_at.desc())
-        .offset(offset)
-        .limit(page_size)
+    total = (
+        await session.execute(select(func.count()).select_from(stmt.subquery()))
+    ).scalar_one()
+    rows = (
+        (
+            await session.execute(
+                stmt.order_by(ScreeningLog.screened_at.desc())
+                .offset(offset)
+                .limit(page_size)
+            )
+        )
+        .scalars()
+        .all()
     )
-    rows = rows_result.scalars().all()
 
     items = [
         HistoryItem(
@@ -352,6 +420,7 @@ async def get_history(
             score=row.score,
             screened_at=row.screened_at,
             duration_ms=row.duration_ms,
+            batch_id=row.batch_id,
         )
         for row in rows
     ]

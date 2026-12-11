@@ -210,6 +210,12 @@ function ScreeningResult({ result }: { result: ScreenEntityResponse }) {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
+        {result.stale_list_warning && (
+          <Alert variant="destructive">
+            <AlertTitle>Sanctions lists may be out of date</AlertTitle>
+            <AlertDescription>{result.stale_list_warning}</AlertDescription>
+          </Alert>
+        )}
         {isMatch ? (
           <>
             <p className="text-slate-600">

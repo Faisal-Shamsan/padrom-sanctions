@@ -355,3 +355,87 @@ async def test_optional_identifiers_are_validated(client: AsyncClient) -> None:
         json={"external_id": "C-1", "name": "X", "entity_type": "COMPANY"},
     )
     assert response.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# List freshness on single screening and history filter (F8, F11)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_single_screen_reports_list_versions_and_staleness(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    await _seed(db_session, "EU-A", "Viktor Bout", [])
+    body = {"external_id": "C-1", "name": "Viktor Bout"}
+
+    no_versions = (await client.post("/v1/screen/entity", json=body)).json()
+    assert no_versions["list_versions"] == []
+    assert "No sanctions list version" in no_versions["stale_list_warning"]
+
+    sync = ListSync(
+        source_list="EU",
+        entry_count=1,
+        content_sha256="0" * 64,
+        synced_at=datetime.now(UTC) - timedelta(days=30),
+    )
+    db_session.add(sync)
+    await db_session.flush()
+    stale = (await client.post("/v1/screen/entity", json=body)).json()
+    assert [v["list_sync_id"] for v in stale["list_versions"]] == [str(sync.id)]
+    assert stale["list_versions"][0]["stale"] is True
+    assert stale["stale_list_warning"].startswith("The EU list had not been synced")
+
+    fresh = ListSync(source_list="EU", entry_count=1, content_sha256="1" * 64)
+    db_session.add(fresh)
+    await db_session.flush()
+    current = (await client.post("/v1/screen/entity", json=body)).json()
+    assert current["stale_list_warning"] is None
+
+
+@pytest.mark.asyncio
+async def test_history_filters_single_and_batch(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    from src.batch.models import BatchStatus, ScreeningBatch
+
+    batch = ScreeningBatch(
+        id=uuid.uuid4(),
+        status=BatchStatus.COMPLETED,
+        filename="f.csv",
+        file_sha256="0" * 64,
+        file_size_bytes=1,
+        sheet_names=[],
+        header_row=1,
+        headers=["Name"],
+        header_signature="0" * 64,
+        total_rows=1,
+    )
+    db_session.add(batch)
+    await db_session.flush()
+    await client.post("/v1/screen/entity", json={"external_id": "S-1", "name": "X"})
+    db_session.add(
+        ScreeningLog(
+            external_id="B-1",
+            queried_name="Y",
+            result=MatchResult.NO_MATCH,
+            score=0.0,
+            duration_ms=0,
+            batch_id=batch.id,
+        )
+    )
+    await db_session.flush()
+
+    async def ids(source: str | None) -> list[str]:
+        params = {"source": source} if source else {}
+        data = (await client.get("/v1/screen/history", params=params)).json()
+        return [i["external_id"] for i in data["items"]]
+
+    assert await ids(None) == ["S-1"]  # single screenings by default
+    assert await ids("batch") == ["B-1"]
+    assert sorted(await ids("all")) == ["B-1", "S-1"]
+    assert (
+        await client.get("/v1/screen/history", params={"source": "x"})
+    ).status_code == 422

@@ -7,6 +7,7 @@ import type {
   DecisionRecord,
   DecisionRequest,
   HistoryResponse,
+  HistorySource,
   ReviewFilter,
   ScreenEntityRequest,
   ScreenEntityResponse,
@@ -76,9 +77,10 @@ export async function screenEntity(
 export async function getHistory(
   page: number,
   pageSize: number,
+  source: HistorySource = "single",
 ): Promise<HistoryResponse> {
   return request<HistoryResponse>(
-    `/v1/screen/history?page=${page}&page_size=${pageSize}`,
+    `/v1/screen/history?page=${page}&page_size=${pageSize}&source=${source}`,
   );
 }
 
