@@ -45,3 +45,13 @@ PREFIX_WORDS: frozenset[str] = ROLE_WORDS | frozenset(
         "actionar", "actionari", "asociat", "asociati", "beneficiar", "real",
     }
 )  # fmt: skip
+
+# Words that make a cell read as a sentence rather than a name ("X Ltd, care
+# este subsidiara a Y", "X operates on a mutual basis, meaning ...")
+SENTENCE_WORDS: frozenset[str] = frozenset(
+    {
+        "is", "are", "was", "were", "which", "whose", "meaning", "operates",
+        "means", "including", "care", "este", "sunt", "ai", "carui", "caror",
+        "fiind", "reprezinta",
+    }
+)  # fmt: skip

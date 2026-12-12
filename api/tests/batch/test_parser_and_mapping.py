@@ -194,22 +194,23 @@ def test_start_request_validation(mapping: dict[str, int]) -> None:
 
 
 def test_merge_reused_mapping_rules() -> None:
-    from src.batch.schemas import ColumnMapping
+    from src.batch.schemas import BatchMapping
     from src.batch.service import merge_reused_mapping
 
-    previous = ColumnMapping(full_name=1, record_id=0)
-    fresh = ColumnMapping(
-        first_name=1, last_name=2, record_id=5, national_id=3, country=0
-    )
+    def flat(**columns: int) -> BatchMapping:
+        return BatchMapping.model_validate(columns)
+
+    previous = flat(full_name=1, record_id=0)
+    fresh = flat(first_name=1, last_name=2, record_id=5, national_id=3, country=0)
     # Legacy batch (no stored suggestion): free gaps filled; names untouched;
     # a column already in use (0) is not reused for another field
     merged, added = merge_reused_mapping(previous, None, fresh)
-    assert merged == ColumnMapping(full_name=1, record_id=0, national_id=3)
+    assert merged == flat(full_name=1, record_id=0, national_id=3)
     assert added == ["national_id"]
 
     # The old suggestion already proposed national_id=3: removed on purpose
     merged, added = merge_reused_mapping(
-        previous, ColumnMapping(full_name=1, national_id=3), fresh
+        previous, flat(full_name=1, national_id=3), fresh
     )
     assert merged == previous
     assert added == []

@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from src.batch import service
-from src.batch.models import BatchRow, BatchStatus, RowStatus
+from src.batch.models import BatchStatus, BatchSubject, RowStatus
 from src.batch.schemas import BatchDetailResponse
 from src.review.models import HitDecision, review_status
 from src.review.service import decisions_by_id, latest_decisions
@@ -86,9 +86,13 @@ async def _load_rows(
     rows = (
         (
             await session.execute(
-                select(BatchRow)
-                .where(BatchRow.batch_id == batch_id)
-                .order_by(BatchRow.row_number)
+                select(BatchSubject)
+                .where(BatchSubject.batch_id == batch_id)
+                .order_by(
+                    BatchSubject.row_number,
+                    BatchSubject.group_index,
+                    BatchSubject.ordinal,
+                )
             )
         )
         .scalars()
@@ -112,7 +116,7 @@ async def _load_rows(
                 row_number=row.row_number,
                 status=row.status,
                 skip_reason=row.skip_reason,
-                fields=row.cells if isinstance(row.cells, dict) else {},
+                fields=dict(row.fields),
                 result=MatchResult(log.result).value if log else None,
                 best_score=log.best_score if log else None,
                 hits=list(log.hits) if log else [],
@@ -163,6 +167,13 @@ def _render(
         if any(key in r.fields for r in rows)
     ]
 
+    # Every processed row has a result line of its own, or repeats a subject
+    # already listed on an earlier row (ADR 0009)
+    covered = len(
+        {r.row_number for r in rows}
+        | {int(n) for r in rows for n in r.fields.get("also_rows", [])}
+    )
+
     # --- Summary -----------------------------------------------------------
     versions = "; ".join(
         f"{v.source_list} synced {v.synced_at:%Y-%m-%d %H:%M} UTC, "
@@ -184,14 +195,14 @@ def _render(
         ["Match threshold", detail.threshold_used],
         ["", ""],
         ["Rows in file", detail.total_rows],
-        ["Screened", detail.screened_count],
-        ["Skipped", detail.skipped_count],
+        ["Rows covered by a result line", covered],
+        ["Rows not processed", detail.pending_count],
+        ["Reconciles (rows = covered + not processed)",
+         "YES" if detail.total_rows == covered + detail.pending_count else "NO"],
+        ["Subjects screened", detail.screened_count],
+        ["Subjects skipped (with a reason)", detail.skipped_count],
         ["Errors", detail.error_count],
-        ["Not processed", detail.pending_count],
-        ["Reconciles (rows = screened + skipped + errors + not processed)",
-         "YES" if detail.total_rows == detail.screened_count + detail.skipped_count
-         + detail.error_count + detail.pending_count else "NO"],
-        ["Rows with potential matches", detail.hit_row_count],
+        ["Subjects with potential matches", detail.hit_row_count],
         ["Potential matches (hits)", detail.hit_count],
         ["", ""],
         ["Review (at export time)", ""],

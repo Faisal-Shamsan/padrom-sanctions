@@ -22,6 +22,7 @@ from src.batch.lexicon import (
     PREFIX_WORDS,
     ROLE_ACRONYMS,
     ROLE_WORDS,
+    SENTENCE_WORDS,
 )
 from src.screening.countries import country_code
 from src.screening.evidence import is_no_data
@@ -61,7 +62,9 @@ FLAG_TEXT: dict[Flag, str] = {
     Flag.DUPLICATE_SUBJECT: "The same name appears more than once in the file",
 }
 
-FREE_TEXT_WORDS = 8
+# A cell this long that also has a sentence word is flagged as free text
+FREE_TEXT_WORDS = 6
+_LABEL_FILLER = frozenset({"company", "of", "the", "a", "an"})
 
 _SPACE = re.compile(r"[ \t  -​  　]+")
 _DASH = re.compile(r"\s+[-–—]\s+")  # spaces required: Karuth-Zelle stays
@@ -125,9 +128,17 @@ def _role_after_dash(text: str) -> tuple[str, str | None]:
     parts = _DASH.split(text, maxsplit=1)
     if len(parts) != 2 or not parts[0].strip():
         return text, None
-    right = parts[1].strip()
+    left, right = parts[0].strip(), parts[1].strip()
     if _has_role_word(right) or right[:1].islower():
-        return parts[0], _tidy(right)
+        return left, _tidy(right)
+    # "Ultimate parent - Alfa Holdings": the label is on the left
+    left_words = _words(left)
+    if (
+        right
+        and left_words
+        and all(w in PREFIX_WORDS or w in _LABEL_FILLER for w in left_words)
+    ):
+        return right, _tidy(left)
     return text, None
 
 
@@ -218,7 +229,8 @@ def _finish(
         return None
     if roles:
         notes.insert(0, f"Role {'; '.join(roles)!r} separated from the name")
-    if len(text.split()) > FREE_TEXT_WORDS:
+    words = _words(text)
+    if len(words) > FREE_TEXT_WORDS and any(w in SENTENCE_WORDS for w in words):
         flags.append(Flag.FREE_TEXT)
     return ParsedName(
         name=text,
