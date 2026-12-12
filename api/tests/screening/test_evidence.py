@@ -51,13 +51,42 @@ def bd(**kwargs: Any) -> dict[str, Any]:
         ("1980", InputDate(1980)),
         ("31.02.1980", None),
         ("1700", None),
-        ("May 1980", None),
+        # month and year
+        ("May 1980", InputDate(1980, 5)),
+        ("jan 1975", InputDate(1975, 1)),
+        ("Jan-1975", InputDate(1975, 1)),
+        ("ianuarie 1975", InputDate(1975, 1)),
+        ("Sept. 1975", InputDate(1975, 9)),
+        ("01/1975", InputDate(1975, 1)),
+        ("1975-01", InputDate(1975, 1)),
+        ("3.01.1975", InputDate(1975, 1, 3)),
+        ("13/1975", None),
+        ("Foo 1975", None),
+        # not dates: never guessed
+        ("44 ani", None),  # an age, not a birth year
+        ("N/A", None),
         ("", None),
         (None, None),
     ],
 )
 def test_parse_input_date(raw: str | None, expected: InputDate | None) -> None:
     assert parse_input_date(raw) == expected
+
+
+def test_month_and_year_against_a_full_listed_date() -> None:
+    listed = {"birth_dates": [bd(date="1975-01-20")]}
+    assert check_date_of_birth({"date_of_birth": "jan 1975"}, listed).result == M
+    assert check_date_of_birth({"date_of_birth": "mar 1975"}, listed).result == P
+    assert check_date_of_birth({"date_of_birth": "jan 1976"}, listed).result == X
+
+
+def test_unreadable_birth_data_is_reported_not_hidden() -> None:
+    listed = {"birth_dates": [bd(year=1980)]}
+    unreadable = check_date_of_birth({"date_of_birth": "44 ani"}, listed)
+    assert unreadable.result == U
+    assert "'44 ani'" in unreadable.detail and "not understood" in unreadable.detail
+    missing = check_date_of_birth({"date_of_birth": "N/A"}, listed)
+    assert missing.detail.startswith("No date of birth in the file")
 
 
 def test_cnp_birth_date() -> None:
