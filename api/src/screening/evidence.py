@@ -16,9 +16,9 @@ from datetime import date
 from enum import StrEnum
 from typing import Any
 
-from src.screening.countries import country_code, country_name
+from src.screening.countries import country_name, read_countries
 
-EVIDENCE_VERSION = "1.0.0"
+EVIDENCE_VERSION = "1.1.0"
 
 # "circa 1963" on a list is read as 1961-1965
 CIRCA_YEARS = 2
@@ -227,21 +227,38 @@ def check_country(
         return Check(
             CheckResult.UNKNOWN, f"{detail}; list: {listed}" if listed else detail
         )
-    code = country_code(raw)
-    if code is None:
+    reading = read_countries(raw)
+    if reading.empty:
+        return Check(CheckResult.UNKNOWN, f"No country in the file ({raw!r})")
+    if not reading.matches:
         return Check(CheckResult.UNKNOWN, f"Country {raw!r} not recognised")
+    given = ", ".join(str(m) for m in reading.matches)
+    if reading.unrecognised:
+        given += "; not recognised: " + ", ".join(repr(u) for u in reading.unrecognised)
     if not (nationalities or linked):
-        return Check(CheckResult.UNKNOWN, f"file {code}; list gives no country")
-    if code in nationalities:
+        return Check(CheckResult.UNKNOWN, f"file {given}; list gives no country")
+    for match in reading.matches:
+        if match.code in nationalities:
+            return Check(
+                CheckResult.MATCH,
+                f"file {given}: {match.code} is a nationality of the listed party",
+            )
+    for match in reading.matches:
+        if match.code in linked:
+            return Check(
+                CheckResult.MATCH,
+                f"file {given}: {match.code} ({country_name(match.code)}) is a "
+                "birth place or address on the list",
+            )
+    if any(m.approximate for m in reading.matches) or reading.unrecognised:
+        # A mismatch is what lets a reviewer clear a hit, so it must rest on
+        # an exact reading of every value in the cell.
         return Check(
-            CheckResult.MATCH, f"file {code}: a nationality of the listed party"
+            CheckResult.UNKNOWN,
+            f"file {given}; list: {listed}. Not a confirmed mismatch: part of the "
+            "file value was read approximately or not recognised",
         )
-    if code in linked:
-        return Check(
-            CheckResult.MATCH,
-            f"file {code} ({country_name(code)}): birth place or address on the list",
-        )
-    return Check(CheckResult.MISMATCH, f"file {code}; list: {listed}")
+    return Check(CheckResult.MISMATCH, f"file {given}; list: {listed}")
 
 
 def check_entity_type(inputs: Mapping[str, Any], listed_type: str) -> Check:

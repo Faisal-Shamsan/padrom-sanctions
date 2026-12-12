@@ -4,7 +4,8 @@ from typing import Any
 
 import pytest
 
-from src.screening.countries import _key, _tables, country_code
+from src.screening.countries import _key, _tables, country_code, read_countries
+from src.screening.demonyms import AMBIGUOUS_DEMONYMS, DEMONYMS_EN, DEMONYMS_RO
 from src.screening.evidence import (
     CheckResult,
     InputDate,
@@ -128,6 +129,28 @@ def test_country_rules(given: str, expected: CheckResult) -> None:
     assert check_country({"country": given}, details).result == expected
 
 
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        ("Afghan", M),  # demonym
+        ("Pakistani/British", M),  # any of several nationalities
+        ("British, Irish", X),
+        ("Afgan", M),  # one typo, read approximately, may support a match
+        ("Romanain", U),  # approximate only: never a confirmed mismatch
+        ("British/Narnian", U),  # part unrecognised: never a confirmed mismatch
+        ("N/A", U),
+    ],
+)
+def test_country_rules_for_nationality_cells(given: str, expected: CheckResult) -> None:
+    details = {"nationalities": ["AF"], "countries": ["PK"]}
+    assert check_country({"country": given}, details).result == expected
+
+
+def test_country_detail_says_when_reading_is_approximate() -> None:
+    detail = check_country({"country": "Afgan"}, {"nationalities": ["AF"]}).detail
+    assert "approx." in detail
+
+
 def test_country_unknown_when_list_has_none() -> None:
     assert check_country({"country": "RO"}, {"nationalities": []}).result == U
 
@@ -172,3 +195,48 @@ def test_country_names_are_unambiguous() -> None:
     assert len(alpha2) == 250
     assert _key("Iran (Islamic Republic of)") == _key("Iran, Islamic Republic of")
     assert set(names.values()) <= set(alpha2)
+
+
+@pytest.mark.parametrize(
+    ("value", "codes"),
+    [
+        ("German", ["DE"]), ("GERMAN", ["DE"]), ("Swiss", ["CH"]), ("Croat", ["HR"]),
+        ("Croata", ["HR"]), ("Croată", ["HR"]), ("Cehia", ["CZ"]), ("Elvetia", ["CH"]),
+        ("Chinez", ["CN"]), ("Macedonian", ["MK"]), ("Bermudian", ["BM"]),
+        ("UK", ["GB"]), ("Japan", ["JP"]), ("Canada", ["CA"]), ("român", ["RO"]),
+        ("USA/Bulgarian", ["US", "BG"]), ("Bermudian/British", ["BM", "GB"]),
+        ("British/Irish", ["GB", "IE"]), ("Romanian si Moldovan", ["RO", "MD"]),
+        ("Bosnia and Herzegovina", ["BA"]), ("Trinidad and Tobago", ["TT"]),
+        ("Palestine, State of", ["PS"]),
+        ("Amercian", ["US"]), ("American/Hyngarian", ["US", "HU"]),
+        ("Austrain", ["AT"]),  # transposition: Austrian, not Australian
+        ("N/A", []), ("n.a.", []), ("-", []), ("", []),
+        ("Korean", []), ("Congolese", []), ("Guinean", []),  # ambiguous: never guessed
+        ("Narnia", []),
+    ],
+)  # fmt: skip
+def test_read_countries(value: str, codes: list[str]) -> None:
+    assert read_countries(value).codes == codes
+
+
+def test_read_countries_separates_no_data_from_unrecognised() -> None:
+    assert read_countries("N/A").empty
+    assert read_countries("Narnia").unrecognised == ("Narnia",)
+    reading = read_countries("Amercian")
+    assert reading.matches[0].approximate
+    assert not read_countries("American").matches[0].approximate
+
+
+def test_demonyms_never_collide_with_another_country() -> None:
+    """A demonym must not be the key of a different country's name."""
+    _, _, names = _tables()
+    for table in (DEMONYMS_EN, DEMONYMS_RO):
+        for code, variants in table.items():
+            for variant in variants:
+                assert names[_key(variant)] == code, variant
+
+
+def test_ambiguous_demonyms_are_not_in_the_tables() -> None:
+    _, _, names = _tables()
+    for value in AMBIGUOUS_DEMONYMS:
+        assert frozenset(value.split()) not in names, value

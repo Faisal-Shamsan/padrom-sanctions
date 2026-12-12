@@ -11,7 +11,13 @@ treats as "cannot compare" — never as a mismatch.
 
 import re
 import unicodedata
+from dataclasses import dataclass, field
 from functools import cache
+
+from rapidfuzz import process
+from rapidfuzz.distance import OSA
+
+from src.screening.demonyms import AMBIGUOUS_DEMONYMS, DEMONYMS_EN, DEMONYMS_RO
 
 # alpha-2|alpha-3|name|other names...
 _ISO = """
@@ -430,7 +436,7 @@ def _tables() -> tuple[dict[str, str], dict[str, str], dict[frozenset[str], str]
         alpha3[code3] = code
         for name in english:
             names.setdefault(_key(name), code)
-    for extra in (_EXTRA_EN, _RO):
+    for extra in (_EXTRA_EN, _RO, DEMONYMS_EN, DEMONYMS_RO):
         for code, variants in extra.items():
             for name in variants:
                 names.setdefault(_key(name), code)
@@ -456,3 +462,101 @@ def country_name(code: str) -> str:
         if line.startswith(code + "|"):
             return line.split("|")[2]
     return code
+
+
+# Values that mean "no information", not an unrecognised country
+_NO_DATA = frozenset(
+    {"n a", "na", "n/a", "-", "--", "?", "unknown", "necunoscut", "none", "nil"}
+)
+
+# A cell may hold several nationalities: "USA/Bulgarian", "British, Irish"
+_SEPARATORS = re.compile(r"\s*(?:/|;|,|&|\+|\band\b|\bsi\b|\bși\b)\s*", re.I)
+
+
+@dataclass(frozen=True)
+class CountryMatch:
+    code: str
+    text: str  # the part of the cell it was read from
+    approximate: bool = False  # read through a spelling tolerance
+
+    def __str__(self) -> str:
+        return (
+            f"{self.code} (from {self.text!r}, approx.)"
+            if self.approximate
+            else self.code
+        )
+
+
+@dataclass(frozen=True)
+class CountryReading:
+    """What a country or nationality cell says, for evidence and the report."""
+
+    matches: tuple[CountryMatch, ...] = ()
+    unrecognised: tuple[str, ...] = field(default=())
+
+    @property
+    def codes(self) -> list[str]:
+        return list(dict.fromkeys(m.code for m in self.matches))
+
+    @property
+    def empty(self) -> bool:
+        return not self.matches and not self.unrecognised
+
+
+@cache
+def _fuzzy_candidates() -> tuple[list[str], list[str]]:
+    _, _, names = _tables()
+    keys = [" ".join(sorted(k)) for k in names]
+    return keys, list(names.values())
+
+
+def _approximate_code(text: str) -> str | None:
+    """A misspelt name or demonym ("Amercian", "Hyngarian"), only when one
+    country is clearly closest. OSA distance counts a swap of two letters as
+    one edit, which is the commonest typing error."""
+    joined = " ".join(sorted(_key(text)))
+    if len(joined) < 5 or joined in AMBIGUOUS_DEMONYMS:
+        return None
+    max_distance = 1 if len(joined) <= 10 else 2
+    keys, codes = _fuzzy_candidates()
+    found = process.extract(
+        joined, keys, scorer=OSA.distance, score_cutoff=max_distance, limit=None
+    )
+    # a typo rarely changes the first letter; requiring it keeps "Congolese"
+    # from being read as a misspelt "Togolese"
+    found = [f for f in found if keys[f[2]][:1] == joined[:1]]
+    if not found:
+        return None
+    best = min(distance for _, distance, _ in found)
+    nearest = {codes[index] for _, distance, index in found if distance == best}
+    return nearest.pop() if len(nearest) == 1 else None
+
+
+def _one(text: str) -> CountryMatch | None:
+    code = country_code(text)
+    if code is not None:
+        return CountryMatch(code, text)
+    approx = _approximate_code(text)
+    return CountryMatch(approx, text, approximate=True) if approx else None
+
+
+def read_countries(value: str | None) -> CountryReading:
+    """Every country a free-text cell names: codes, names and nationality
+    adjectives in English or Romanian, several per cell, tolerating one typo.
+    Use for client files only; list data goes through the strict country_code.
+    """
+    text = (value or "").strip()
+    if not text or " ".join(sorted(_key(text))) in _NO_DATA or text.lower() in _NO_DATA:
+        return CountryReading()
+    whole = country_code(text)
+    if whole is not None:  # "Bosnia and Herzegovina", "Palestine, State of"
+        return CountryReading((CountryMatch(whole, text),))
+    matches: list[CountryMatch] = []
+    unrecognised: list[str] = []
+    for part in (p for p in _SEPARATORS.split(text) if p.strip()):
+        match = _one(part.strip())
+        if match is None:
+            unrecognised.append(part.strip())
+        else:
+            matches.append(match)
+    return CountryReading(tuple(matches), tuple(unrecognised))
