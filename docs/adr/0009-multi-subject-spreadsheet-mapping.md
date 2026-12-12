@@ -112,7 +112,7 @@ flag with its row, cell and what the system did.
 
 | Flag | Effect |
 |---|---|
-| `name_is_country` (the name cell is a country or nationality only) | subject skipped, with the reason "possible column shift" |
+| `name_is_country` (the name cell is a country or nationality only) | screened and flagged "possible column shift": not skipped, because "Jordan" or "Georgia" can be a real name |
 | `name_has_no_letters` | subject skipped |
 | `attributes_without_name` (the group's other columns have values, the name is empty) | subject skipped, so it is accounted for |
 | `name_cleaned` (junk removed) | screened; the original is shown |
