@@ -5,7 +5,12 @@ from typing import Any, Self
 from pydantic import BaseModel, Field, model_validator
 
 from src.review.schemas import DecisionResponse
-from src.screening.schemas import EvidenceResponse, ListDetails, PriorDecision
+from src.screening.schemas import (
+    EvidenceResponse,
+    ListDetails,
+    ListVersion,
+    PriorDecision,
+)
 
 
 class ColumnMapping(BaseModel):
@@ -41,14 +46,6 @@ class StartBatchRequest(BaseModel):
         if len(used) != len(set(used)):
             raise ValueError("Each column can be mapped to one field only.")
         return self
-
-
-class ListVersion(BaseModel):
-    list_sync_id: uuid.UUID
-    source_list: str
-    synced_at: datetime
-    entry_count: int
-    stale: bool  # older than LIST_MAX_AGE_DAYS when the batch was screened
 
 
 class BatchSummaryResponse(BaseModel):

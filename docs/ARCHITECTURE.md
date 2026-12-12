@@ -41,10 +41,11 @@ The UI is a presentation layer only. All business logic lives in the API service
 
 | Package      | Responsibility                                    |
 |--------------|---------------------------------------------------|
-| `screening/` | POST /v1/screen/entity — in-memory name index + matching (ADR 0004) |
+| `screening/` | POST /v1/screen/entity, GET /v1/screen/history — in-memory name index + matching (ADR 0004), normaliser v2 (ADR 0007), evidence checks and country table (ADR 0008) |
 | `batch/`     | /v1/batch — spreadsheet upload, column mapping, background worker, Excel export (ADR 0005) |
-| `ingestion/` | Fetch + parse EU/UN lists into the DB; records a `list_sync` version per sync (ADR 0006) |
-| `audit/`     | GET /v1/audit/screenings — immutable audit trail  |
+| `ingestion/` | Fetch + parse EU/UN lists into the DB; records a `list_sync` version per sync (ADR 0006); reference numbers and entry details (ADR 0008) |
+| `review/`    | /v1/review — append-only hit decisions, previously-cleared carry-over (ADR 0006) |
+| `audit/`     | Placeholder only — no endpoint yet; screening history is served by `screening/` |
 
 ## Design decisions
 
@@ -54,6 +55,8 @@ The UI is a presentation layer only. All business logic lives in the API service
 | Matching | RapidFuzz | No Elasticsearch needed at PoC scale |
 | State    | PostgreSQL only | No Redis, no queue — PoC simplicity |
 | Batch jobs | Postgres-backed queue (`FOR UPDATE SKIP LOCKED`), worker runs in the API process | No new infrastructure (ADR 0005) |
+| Audit evidence | Hit snapshots, list versions per screening, append-only decisions (DB trigger) | Results stay explainable after re-syncs (ADR 0006) |
+| Review evidence | DOB / country / type checks shown to reviewers, never automatic | Reviewer decides (ADR 0008) |
 | Deploy   | Docker Compose | No Kubernetes — appropriate for PoC |
 | Frontend | Next.js 15 App Router | Modern, pairs well with shadcn/ui |
 

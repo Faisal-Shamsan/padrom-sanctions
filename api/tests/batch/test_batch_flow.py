@@ -236,6 +236,54 @@ async def test_abandoned_batch_is_resumed_without_duplicates(
 
 
 @pytest.mark.asyncio
+async def test_sync_during_a_run_does_not_change_its_list_versions(
+    client: AsyncClient,
+    lists: None,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The index is fixed for a run: a sync between chunks is not picked up (F8)."""
+    monkeypatch.setattr(settings, "batch_chunk_size", 1)
+    original_ids = set((await db_session.execute(select(ListSync.id))).scalars().all())
+    batch = await _upload(client)
+    batch_id = uuid.UUID(batch["batch_id"])
+    await client.post(f"/v1/batch/{batch_id}/start", json={"mapping": MAPPING})
+
+    original = worker._process_chunk
+    synced = False
+
+    async def sync_after_first_chunk(*args: Any, **kwargs: Any) -> None:
+        nonlocal synced
+        await original(*args, **kwargs)
+        if not synced:  # a list sync lands while the batch is running
+            synced = True
+            db_session.add(
+                ListSync(source_list="EU", entry_count=1, content_sha256="1" * 64)
+            )
+            await db_session.flush()
+
+    monkeypatch.setattr(worker, "_process_chunk", sync_after_first_chunk)
+    await _run_worker(db_session)
+
+    detail = (await client.get(f"/v1/batch/{batch_id}")).json()
+    assert detail["status"] == BatchStatus.COMPLETED
+    assert {v["list_sync_id"] for v in detail["list_versions"]} == {
+        str(i) for i in original_ids
+    }
+    logs = (
+        (
+            await db_session.execute(
+                select(ScreeningLog).where(ScreeningLog.batch_id == batch_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(logs) == 3
+    assert all(set(log.list_sync_ids or []) == original_ids for log in logs)
+
+
+@pytest.mark.asyncio
 async def test_running_batch_with_fresh_heartbeat_is_not_claimed(
     client: AsyncClient, lists: None, db_session: AsyncSession
 ) -> None:

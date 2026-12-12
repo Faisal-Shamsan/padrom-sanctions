@@ -3,7 +3,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.database import get_db
 from src.screening import service
-from src.screening.schemas import HistoryResponse, ScreeningRequest, ScreeningResponse
+from src.screening.schemas import (
+    HistoryResponse,
+    HistorySource,
+    ScreeningRequest,
+    ScreeningResponse,
+)
 
 router = APIRouter(tags=["screening"])
 
@@ -21,7 +26,8 @@ async def screen_entity(
 async def get_history(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    source: HistorySource = Query(default=HistorySource.SINGLE),  # noqa: B008
     session: AsyncSession = Depends(get_db),  # noqa: B008
 ) -> HistoryResponse:
-    """Paginated audit log of screening results."""
-    return await service.get_history(session, page, page_size)
+    """Paginated audit log of screenings; single screenings by default."""
+    return await service.get_history(session, page, page_size, source)

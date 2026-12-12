@@ -7,7 +7,7 @@ The background processing itself lives in worker.py.
 import asyncio
 import hashlib
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 from sqlalchemy import ColumnElement, Select, and_, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,12 +30,11 @@ from src.batch.schemas import (
     BatchRowsResponse,
     BatchSummaryResponse,
     ColumnMapping,
-    ListVersion,
     ReviewCounts,
     StartBatchRequest,
 )
 from src.config import settings
-from src.ingestion.models import ListSync, SanctionEntry
+from src.ingestion.models import SanctionEntry
 from src.review.models import NEEDS_REVIEW, HitDecision, ReviewStatus, review_status
 from src.review.service import (
     decisions_by_id,
@@ -46,8 +45,13 @@ from src.review.service import (
 )
 from src.screening.evidence import evidence_for
 from src.screening.models import MatchResult, ScreeningHit, ScreeningLog
-from src.screening.schemas import EvidenceResponse, ListDetails
-from src.screening.service import current_list_sync_ids, to_prior_decision
+from src.screening.schemas import EvidenceResponse, ListDetails, ListVersion
+from src.screening.service import (
+    current_list_sync_ids,
+    list_versions,
+    stale_warning,
+    to_prior_decision,
+)
 
 PREVIEW_ROWS = 20
 
@@ -205,42 +209,8 @@ async def _list_versions(
 ) -> list[ListVersion]:
     """Versions the batch was screened with, or the current ones before start."""
     ids = batch.list_sync_ids or await current_list_sync_ids(session)
-    if not ids:
-        return []
-    syncs = (
-        await session.execute(
-            select(ListSync)
-            .where(ListSync.id.in_(ids))
-            .order_by(ListSync.source_list, ListSync.synced_at)
-        )
-    ).scalars()
-    reference = batch.started_at or datetime.now(UTC)
-    max_age = timedelta(days=settings.list_max_age_days)
-    return [
-        ListVersion(
-            list_sync_id=s.id,
-            source_list=s.source_list,
-            synced_at=s.synced_at,
-            entry_count=s.entry_count,
-            stale=reference - s.synced_at > max_age,
-        )
-        for s in syncs
-    ]
-
-
-def _stale_warning(versions: list[ListVersion]) -> str | None:
-    if not versions:
-        return (
-            "No sanctions list version is recorded. Run a data sync so results "
-            "state which lists they were screened against."
-        )
-    stale = sorted({v.source_list for v in versions if v.stale})
-    if not stale:
-        return None
-    return (
-        f"The {' and '.join(stale)} list{'s' if len(stale) > 1 else ''} had not been "
-        f"synced for more than {settings.list_max_age_days} days. Re-sync and "
-        "screen again before relying on these results."
+    return await list_versions(
+        session, ids, reference=batch.started_at or datetime.now(UTC)
     )
 
 
@@ -358,7 +328,7 @@ async def get_batch_detail(
         preview_rows=preview,
         pending_count=batch.total_rows - done,
         list_versions=versions,
-        stale_list_warning=_stale_warning(versions),
+        stale_list_warning=stale_warning(versions),
         engine_version=batch.engine_version,
         threshold_used=batch.threshold_used,
         queued_at=batch.queued_at,
