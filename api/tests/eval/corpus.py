@@ -157,3 +157,18 @@ RO_COMPANY_ACTIVITIES = (
     "Distributie", "Consulting", "Transport", "Agricultura",
 )  # fmt: skip
 RO_LEGAL_FORM_SPELLINGS = ("{} SRL", "{} S.R.L.", "{} SA", "S.C. {} S.R.L.")
+
+# Synthetic common European/Anglo identities for --live, the profile of board
+# members and executives of foreign (re)insurers. Presumed innocent, so any hit
+# is a false positive. Also screened in surname-first order ("Muller Thomas"),
+# as such files often write them.
+INTL_FIRST_NAMES = (
+    "Thomas", "Michael", "Andreas", "Peter", "Martin", "Christian", "Klaus",
+    "John", "David", "James", "Richard", "Pierre", "Jean", "Marco", "Anna",
+    "Maria", "Claudia", "Sophie", "Elena", "Laura",
+)  # fmt: skip
+INTL_SURNAMES = (
+    "Müller", "Schmidt", "Schneider", "Fischer", "Weber", "Meyer", "Wagner",
+    "Becker", "Smith", "Jones", "Brown", "Taylor", "Wilson", "Martin", "Bernard",
+    "Dubois", "Rossi", "Russo", "Ferrari", "Novak",
+)  # fmt: skip
