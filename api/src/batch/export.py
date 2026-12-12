@@ -462,7 +462,8 @@ def _render(
         who_headers
         + ["Also on rows"]
         + attribute_headers
-        + ["Status", "Result", "Hits", "Top match (list name)", "Top match list",
+        + ["Status", "Result", "Hits", "Top match (list name)", "Matched list name",
+           "Top match list",
            "Top match reference", "Top score", "Best score", "DOB check (top match)",
            "Country check (top match)", "Review status", "Checked at (UTC)"]
         + [f"{name} list version (synced UTC)" for name in list_columns]
@@ -490,6 +491,7 @@ def _render(
                 r.result or "",
                 len(r.hits),
                 top.primary_name if top else "",
+                top.matched_name if top else "",
                 top.source_list if top else "",
                 (top.list_reference_number or top.list_external_id) if top else "",
                 round(top.score, 4) if top else None,
@@ -511,7 +513,7 @@ def _render(
         results_headers,
         results_body,
         who_widths + [10] + attribute_widths
-        + [11, 17, 6, 34, 8, 16, 9, 9, 12, 12, 18, 19]
+        + [11, 17, 6, 34, 30, 8, 16, 9, 9, 12, 12, 18, 19]
         + [17] * len(list_columns) + [40, 40, 30],
     )  # fmt: skip
 

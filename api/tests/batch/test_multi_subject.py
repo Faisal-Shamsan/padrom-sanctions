@@ -296,6 +296,7 @@ async def test_report_has_one_line_per_subject_with_what_was_read(
     assert listed["read as"] == "1970"  # the birth-data pair comes last
     assert listed["Result"] == "POTENTIAL_MATCH"
     assert listed["Review status"] == "1 OPEN"
+    assert listed["Matched list name"] == "Ion Vasile EXEMPLU"
     assert listed["Checked at (UTC)"]
     assert listed["EU list version (synced UTC)"]
 
