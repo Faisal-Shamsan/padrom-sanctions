@@ -16,6 +16,7 @@ from openpyxl import Workbook
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.batch import worker
+from src.batch.cells import FLAG_TEXT, Flag
 from src.batch.mapping import suggest_batch_mapping
 from src.config import settings
 from src.ingestion.models import ListSync, SanctionEntry
@@ -270,3 +271,69 @@ async def test_mapping_rules_are_enforced(client: AsyncClient, lists: None) -> N
         ]
     }
     assert (await client.post(url, json={"mapping": same_label})).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_report_has_one_line_per_subject_with_what_was_read(
+    client: AsyncClient, lists: None, db_session: AsyncSession
+) -> None:
+    from openpyxl import load_workbook
+
+    batch_id, _ = await _screen(client, db_session)
+    response = await client.get(f"/v1/batch/{batch_id}/export")
+    assert response.status_code == 200
+    report = load_workbook(io.BytesIO(response.content))
+
+    def table(name: str) -> list[dict[str, Any]]:
+        header, *body = report[name].iter_rows(values_only=True)
+        return [dict(zip(header, line, strict=True)) for line in body]
+
+    results = table("Results")
+    listed = next(r for r in results if r["Group"] == "Board member" and r["Row"] == 2)
+    assert listed["Reasigurator"] == "Alfa Re AG"
+    assert listed["Name as written"] == "Dr. EXEMPLU, Ion Vasile"
+    assert listed["Name screened"] == "Ion Vasile EXEMPLU"
+    assert listed["read as"] == "1970"  # the birth-data pair comes last
+    assert listed["Result"] == "POTENTIAL_MATCH"
+    assert listed["Review status"] == "1 OPEN"
+    assert listed["Checked at (UTC)"]
+    assert listed["EU list version (synced UTC)"]
+
+    ceo = next(r for r in results if r["Group"] == "Executive" and r["Row"] == 2)
+    assert ceo["Role (from the cell)"] == "CEO"
+    beta = next(r for r in results if r["Group"] == "Executive" and r["Row"] == 6)
+    assert beta["Reasigurator"] == "Beta Re SA"  # merged cell, second row
+    company = next(r for r in results if r["Group"] == "Company" and r["Row"] == 2)
+    assert company["Also on rows"] == "3, 4, 5"
+
+    # Nationality read as: demonym, typo, column shift
+    country_col = list(next(report["Results"].iter_rows(values_only=True))).index(
+        "Country / nationality as written"
+    )
+    read = {
+        (line[0], line[2]): line[country_col + 1]
+        for line in report["Results"].iter_rows(min_row=2, values_only=True)
+    }
+    assert read[(2, "Board member")] == "Romania (RO)"
+    assert read[(6, "Executive")] == "United States (US), approx. from 'Amercian'"
+    assert read[(4, "Board member")] == "not recognised: '1966'"
+
+    quality = table("Data quality")
+    by_flag = {(q["Row"], q["Group"], q["Flag"]): q for q in quality}
+    shifted = by_flag[(4, "Board member", FLAG_TEXT[Flag.NAME_IS_COUNTRY])]
+    assert shifted["Cell"] == "F · Membrii Board/ Board of Director"
+    assert shifted["Value as written"] == "German"
+    age = by_flag[(6, "Board member", FLAG_TEXT[Flag.BIRTH_DATA_UNREADABLE])]
+    assert age["Cell"] == "H · An nastere"
+    assert age["Value as written"] == "44 ani"
+    # The same person on the board and among the executives of one company
+    dup = by_flag[(3, "Board member", FLAG_TEXT[Flag.DUPLICATE_SUBJECT])]
+    assert "Executive (row 3)" in dup["What the system did"]
+
+    groups = {g["Group"]: g for g in table("By group")}
+    assert groups["Board member"]["With potential matches"] == 1
+    assert groups["Company"]["Subjects"] == 2
+    assert groups["Executive"]["Skipped"] == 1
+
+    summary = {row[0]: row[1] for row in report["Summary"].iter_rows(values_only=True)}
+    assert summary["Reconciles (rows = covered + not processed)"] == "YES"

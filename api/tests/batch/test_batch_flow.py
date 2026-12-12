@@ -465,7 +465,9 @@ async def test_xlsx_upload_and_excel_export(
     assert "portofoliu" in response.headers["content-disposition"]
 
     report = load_workbook(io.BytesIO(response.content))
-    assert report.sheetnames == ["Summary", "Results", "Hits", "Skipped"]
+    assert report.sheetnames == [
+        "Summary", "By group", "Results", "Hits", "Data quality", "Skipped",
+    ]  # fmt: skip
 
     summary = {row[0]: row[1] for row in report["Summary"].iter_rows(values_only=True)}
     assert summary["Rows in file"] == 4
@@ -477,9 +479,11 @@ async def test_xlsx_upload_and_excel_export(
     assert "EU synced" in summary["Lists screened against"]
 
     results = list(report["Results"].iter_rows(values_only=True))
-    assert results[0][:4] == ("Row", "Name screened", "Record ID", "Type (as in file)")
+    assert results[0][:5] == (
+        "Row", "Name as written", "Name screened", "Also on rows", "Record ID",
+    )  # fmt: skip
     # Formula text is stored as a plain string, never as a formula
-    hostile = next(r for r in results[1:] if r[2] == "C-2")
+    hostile = next(r for r in results[1:] if r[4] == "C-2")
     assert hostile[1].startswith("'=HYPERLINK")
     assert report["Results"]["B3"].data_type == "s"
 

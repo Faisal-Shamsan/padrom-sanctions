@@ -417,13 +417,12 @@ async def get_rows(
     page: int,
     page_size: int,
 ) -> BatchRowsResponse:
-    if await session.get(ScreeningBatch, batch_id) is None:
-        raise BatchNotFoundError
-
     batch = await session.get(ScreeningBatch, batch_id)
+    if batch is None:
+        raise BatchNotFoundError
     labels = (
         [g.label for g in BatchMapping.model_validate(batch.column_mapping).groups]
-        if batch is not None and batch.column_mapping
+        if batch.column_mapping
         else []
     )
     stmt = select(BatchSubject).where(BatchSubject.batch_id == batch_id)
