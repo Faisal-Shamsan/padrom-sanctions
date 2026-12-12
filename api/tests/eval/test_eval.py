@@ -1,10 +1,10 @@
 """
 Ratchet on the labelled evaluation corpus (see harness.py).
 
-BASELINE records engine 2.1.0 at threshold 0.85. A change may only improve it:
-recall (found) must not drop, flagged negatives and wrong-entry hits must not
-rise. When a change improves a number, update BASELINE in the same PR and cite
-the harness output in the ADR that justifies the change.
+BASELINE records engine 2.2.0 at threshold 0.85 (ADR 0010). A change may only
+improve it: recall (found) must not drop, flagged negatives and wrong-entry hits
+must not rise. When a change improves a number, update BASELINE in the same PR
+and cite the harness output in the ADR that justifies the change.
 """
 
 import pytest
@@ -19,7 +19,9 @@ BASELINE: dict[str, tuple[int, int, int]] = {
     "formatting": (3, 0, 0),
     "typo": (4, 0, 0),
     "transliteration": (4, 0, 0),
-    "reordered": (5, 0, 0),
+    "reordered": (6, 0, 0),
+    "honorific": (4, 0, 0),
+    "inverted": (4, 0, 0),
     "partial": (2, 0, 0),
     "diacritics": (3, 0, 0),
     "legal_form": (4, 0, 0),

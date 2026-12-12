@@ -1,4 +1,4 @@
-"""Normaliser v2 (ADR 0007): diacritics, dotted acronyms, legal forms."""
+"""Normaliser (ADR 0007, ADR 0010): diacritics, acronyms, legal forms, titles."""
 
 import pytest
 
@@ -29,6 +29,16 @@ from src.screening.matcher import fold, normalise
         # A name is never stripped to nothing
         ("SRL", "srl"),
         ("Co Ltd", "co"),
+        # Honorifics and titles at the start go (ADR 0010), repeatedly
+        ("Prof. Dr. Ion Exemplu", "ion exemplu"),
+        ("Mr. Ion Exemplu", "ion exemplu"),
+        ("Dr Ion Exemplu", "ion exemplu"),
+        ("Dl. Ion Exemplu", "ion exemplu"),
+        ("Dna Ana Exemplu", "ana exemplu"),
+        ("Dipl.-Ing. Ana Exemplu", "ana exemplu"),
+        # ...but not in the middle, and never down to nothing
+        ("Ion Dr Exemplu", "ion dr exemplu"),
+        ("Dr.", "dr"),
         # Formatting
         ("  Ivan   Petrovich  KOZLOV. ", "ivan petrovich kozlov"),
         ("Ivan_Kozlov", "ivan kozlov"),

@@ -88,6 +88,16 @@ CASES: tuple[Case, ...] = (
     Case("Dragomir Stefan", "L05", "reordered"),
     Case("Tanase Elena Mihaela", "L11", "reordered"),
     Case("Munteanu Gheorghe Vasile", "L13", "reordered"),
+    # --- honorific (title before the name, as counterparty files write it) --------
+    Case("Dr. Sergei Nikolaevich Volkov", "L02", "honorific"),
+    Case("Prof. Dr. Ivan Petrovich Kozlov", "L04", "honorific"),
+    Case("Mr. Stefan Dragomir", "L05", "honorific"),
+    Case("Dl. Gheorghe Vasile Munteanu", "L13", "honorific"),
+    # --- inverted ("SURNAME, Given names") ----------------------------------------
+    Case("VOLKOV, Sergei Nikolaevich", "L02", "inverted"),
+    Case("Kozlov, Ivan Petrovich", "L04", "inverted"),
+    Case("DRAGOMIR, Stefan", "L05", "inverted"),
+    Case("Tanase, Elena Mihaela", "L11", "inverted"),
     # --- partial (missing middle name / patronymic) ------------------------------
     Case("Ivan Kozlov", "L04", "partial"),
     Case("Dmitry Sokolov", "L12", "partial"),
