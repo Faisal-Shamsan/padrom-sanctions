@@ -3,7 +3,7 @@
 # Stage 2: copy only the venv + source into a slim runtime image.
 
 # ── builder ──────────────────────────────────────────────────────────────────
-FROM python:3.12-slim AS builder
+FROM python:3.13-slim AS builder
 
 WORKDIR /app
 
@@ -19,7 +19,7 @@ COPY pyproject.toml uv.lock* ./
 RUN uv sync --frozen --no-dev
 
 # ── runtime ──────────────────────────────────────────────────────────────────
-FROM python:3.12-slim AS runtime
+FROM python:3.13-slim AS runtime
 
 # Non-root user: least-privilege principle
 RUN addgroup --system app && adduser --system --ingroup app app
