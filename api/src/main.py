@@ -10,7 +10,7 @@ from src.batch.worker import run_worker
 from src.config import settings
 from src.database import AsyncSessionLocal
 from src.ingestion import router as ingestion_router
-from src.ops import RequestIdMiddleware, configure_logging
+from src.ops import RequestIdMiddleware, SecurityHeadersMiddleware, configure_logging
 from src.ops import router as ops_router
 from src.review.router import router as review_router
 from src.screening.router import router as screening_router
@@ -39,8 +39,13 @@ app = FastAPI(
     version="0.1.0",
     description="PoC — screens insurance counterparties against EU/UN sanctions lists.",
     lifespan=lifespan,
+    # The interactive docs describe every endpoint; not published in production
+    docs_url=None if settings.environment == "production" else "/docs",
+    redoc_url=None if settings.environment == "production" else "/redoc",
+    openapi_url=None if settings.environment == "production" else "/openapi.json",
 )
 
+app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(RequestIdMiddleware)
 app.add_middleware(
     CORSMiddleware,

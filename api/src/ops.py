@@ -18,9 +18,11 @@ import json
 import logging
 import re
 import time
+import unicodedata
 import uuid
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
@@ -129,6 +131,50 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
                 },
             )
             request_id.reset(token)
+
+
+# ---------------------------------------------------------------------------
+# Security headers
+# ---------------------------------------------------------------------------
+
+# The API serves JSON and files, never pages: nothing may be framed, sniffed,
+# run as script or cached by a shared proxy (responses hold personal data).
+# HSTS is set by the TLS proxy, which knows whether HTTPS is in use.
+_API_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Resource-Policy": "same-site",
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+    "Cache-Control": "no-store",
+}
+# Swagger UI loads scripts from a CDN; it is only served outside production
+_DOCS_PATHS = ("/docs", "/redoc", "/openapi.json")
+
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    async def dispatch(
+        self, request: Request, call_next: RequestResponseEndpoint
+    ) -> Response:
+        response = await call_next(request)
+        docs = request.url.path.startswith(_DOCS_PATHS)
+        for name, value in _API_HEADERS.items():
+            if docs and name == "Content-Security-Policy":
+                continue
+            response.headers.setdefault(name, value)
+        return response
+
+
+def attachment(filename: str) -> str:
+    """A Content-Disposition value that cannot break the header: an ASCII
+    fallback name plus the exact name percent-encoded (RFC 6266 / 5987)."""
+    printable = "".join(c for c in filename if unicodedata.category(c)[0] != "C")
+    ascii_name = unicodedata.normalize("NFKD", printable).encode("ascii", "ignore")
+    fallback = re.sub(r"[^A-Za-z0-9._-]+", "_", ascii_name.decode()).strip("._")
+    return (
+        f'attachment; filename="{fallback or "download"}"; '
+        f"filename*=UTF-8''{quote(printable, safe='')}"
+    )
 
 
 # ---------------------------------------------------------------------------

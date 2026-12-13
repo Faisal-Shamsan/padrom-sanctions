@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import httpx
+from defusedxml import ElementTree as SafeET
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -56,7 +57,7 @@ def _ns_tag(tag: str, ns: str) -> str:
 
 
 def _parse_eu_xml(xml_text: str) -> list[_ParsedEntry]:
-    root = ET.fromstring(xml_text)
+    root = SafeET.fromstring(xml_text)  # no entities, no DTD tricks
     ns = root.tag.split("}")[0].lstrip("{") if "}" in root.tag else ""
 
     entries: list[_ParsedEntry] = []
@@ -133,7 +134,7 @@ def _parse_eu_xml(xml_text: str) -> list[_ParsedEntry]:
 
 
 def _parse_un_xml(xml_text: str) -> list[_ParsedEntry]:
-    root = ET.fromstring(xml_text)
+    root = SafeET.fromstring(xml_text)  # no entities, no DTD tricks
     entries: list[_ParsedEntry] = []
 
     for individual in root.iter("INDIVIDUAL"):
