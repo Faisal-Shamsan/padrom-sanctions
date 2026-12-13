@@ -26,20 +26,20 @@ taken.
 ## Quick start
 
 ```bash
-# 1. Copy environment files
+# 1. Copy environment files, then set POSTGRES_PASSWORD in compose/.env
+cp compose/.env.example compose/.env
 cp api/.env.example api/.env && cp ui/.env.example ui/.env.local
 
-# 2. Start all services (db + api + ui) with hot reload
-docker compose -f compose/docker-compose.yml -f compose/docker-compose.override.yml up
+# 2. Start all services (db + api + ui) with hot reload. A one-shot "migrate"
+#    service applies the database migrations before the API starts.
+docker compose -f compose/docker-compose.yml -f compose/docker-compose.override.yml \
+  --env-file compose/.env up
 
-# 3. Apply migrations (compose does not run them)
-docker compose -f compose/docker-compose.yml exec api alembic upgrade head
-
-# 4. Open http://localhost:3000 and run a data sync (Sync page) before screening
+# 3. Open http://localhost:3000 and run a data sync (Sync page) before screening
 ```
 
-After upgrading an existing installation, run the migrations and then a list
-sync: some columns are filled only by a sync (see the development guide).
+After upgrading an existing installation, restart the stack (migrations run
+on start) and then run a list sync: some columns are filled only by a sync (see the development guide).
 
 API interactive docs: http://localhost:8000/docs
 

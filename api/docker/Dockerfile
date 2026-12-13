@@ -7,8 +7,9 @@ FROM python:3.12-slim AS builder
 
 WORKDIR /app
 
-# Install uv from the official distroless image (no pip needed)
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+# Install uv from the official distroless image (no pip needed), pinned so
+# builds are reproducible; Dependabot proposes updates
+COPY --from=ghcr.io/astral-sh/uv:0.13.1 /uv /usr/local/bin/uv
 
 # Copy dependency manifests first so Docker can cache this layer
 COPY pyproject.toml uv.lock* ./

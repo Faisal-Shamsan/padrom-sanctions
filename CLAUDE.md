@@ -56,8 +56,8 @@ pnpm typecheck    # tsc --noEmit
 
 ### Docker (run from repo root)
 ```bash
-# Dev — hot reload on both services
-docker compose -f compose/docker-compose.yml -f compose/docker-compose.override.yml up
+# Dev — hot reload on both services; migrations run on start (cp compose/.env.example compose/.env first)
+docker compose -f compose/docker-compose.yml -f compose/docker-compose.override.yml --env-file compose/.env up
 
 # Add a shadcn component (from ui/)
 pnpm dlx shadcn@latest add button

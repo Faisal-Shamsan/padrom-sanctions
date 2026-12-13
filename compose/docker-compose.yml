@@ -1,54 +1,80 @@
-# Base compose file — production-style images, no bind mounts.
+# Base compose file: production-style images, no bind mounts.
 # For local dev with hot reload, layer compose/docker-compose.override.yml on top.
 #
 # Usage (from repo root):
-#   docker compose -f compose/docker-compose.yml up
+#   cp compose/.env.example compose/.env   # then set POSTGRES_PASSWORD
+#   docker compose -f compose/docker-compose.yml --env-file compose/.env up -d
 #
-# Note: "version" key is intentionally omitted — it is obsolete in Compose v2+.
+# Start order: db (healthy) -> migrate (runs "alembic upgrade head" once and
+# exits) -> api -> ui. The database port is not published: only the api
+# container reaches it.
+
+x-api-build: &api-build
+  context: ../api
+  dockerfile: docker/Dockerfile
+
+x-api-env: &api-env
+  DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-padrom}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in compose/.env}@db:5432/${POSTGRES_DB:-padrom}
+  ENVIRONMENT: ${ENVIRONMENT:-production}
 
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:16.16-alpine
+    restart: unless-stopped
     environment:
-      POSTGRES_USER: padrom
-      POSTGRES_PASSWORD: padrom
-      POSTGRES_DB: padrom
-    ports:
-      - "5432:5432"
+      POSTGRES_USER: ${POSTGRES_USER:-padrom}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in compose/.env}
+      POSTGRES_DB: ${POSTGRES_DB:-padrom}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U padrom"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
 
-  api:
-    build:
-      context: ../api
-      dockerfile: docker/Dockerfile
-    environment:
-      DATABASE_URL: postgresql+asyncpg://padrom:padrom@db:5432/padrom
-      # JSON string — must be valid JSON (quotes escaped for shell safety)
-      CORS_ORIGINS: '["http://localhost:3000"]'
-    ports:
-      - "8000:8000"
+  migrate:
+    build: *api-build
+    command: ["alembic", "upgrade", "head"]
+    environment: *api-env
     depends_on:
       db:
         condition: service_healthy
+    restart: "no"
+
+  api:
+    build: *api-build
+    restart: unless-stopped
+    environment:
+      <<: *api-env
+      CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:3000"]}
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      # The slim image has no curl; use the Python already in the venv
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).status != 200)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
 
   ui:
     build:
       context: ../ui
       dockerfile: Dockerfile
+    restart: unless-stopped
     environment:
       # This value is baked into the Next.js bundle at build time.
       # For Docker, the browser talks to the host machine, not the container name.
-      NEXT_PUBLIC_API_URL: http://localhost:8000
+      NEXT_PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:8000}
     ports:
-      - "3000:3000"
+      - "${UI_PORT:-3000}:3000"
     depends_on:
-      - api
+      api:
+        condition: service_healthy
 
 volumes:
   postgres_data:
