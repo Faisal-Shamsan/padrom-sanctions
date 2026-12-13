@@ -214,7 +214,7 @@ export default function BatchPage() {
                 <TableHead>File</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead className="text-right">Rows</TableHead>
-                <TableHead className="text-right">Rows with hits</TableHead>
+                <TableHead className="text-right">Subjects with hits</TableHead>
                 <TableHead>Uploaded by</TableHead>
                 <TableHead>Uploaded</TableHead>
               </TableRow>

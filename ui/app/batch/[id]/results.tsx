@@ -4,13 +4,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, useState } from "react";
 
 import { batchExportUrl, getBatchRows } from "@/lib/api";
-import type { BatchDetail, ReviewFilter } from "@/lib/types";
+import type { BatchDetail, BatchRow, ReviewFilter } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { EvidenceChips, EvidenceDetails } from "@/components/review/evidence";
 import { ReviewPanel } from "@/components/review/review-panel";
 import { ReviewStatusBadge } from "@/components/review/review-status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -24,7 +25,7 @@ import {
 } from "@/components/ui/table";
 
 const PAGE_SIZE = 25;
-const COLUMNS = 8;
+const COLUMNS = 7;
 
 type Tab = ReviewFilter | "all";
 
@@ -65,16 +66,13 @@ export function BatchResults({ batch }: { batch: BatchDetail }) {
   }
   const totalPages = rows.data ? Math.max(1, Math.ceil(rows.data.total / PAGE_SIZE)) : 1;
 
-  const accounted =
-    batch.screened_count + batch.skipped_count + batch.error_count + batch.pending_count;
-
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-5 gap-4">
         <Stat label="Rows in file" value={batch.total_rows} />
-        <Stat label="Screened" value={batch.screened_count} />
-        <Stat label="Skipped" value={batch.skipped_count} />
-        <Stat label="Rows with potential matches" value={batch.hit_row_count} />
+        <Stat label="Subjects screened" value={batch.screened_count} />
+        <Stat label="Subjects skipped" value={batch.skipped_count} />
+        <Stat label="Subjects with potential matches" value={batch.hit_row_count} />
         <Stat label="Potential matches" value={batch.hit_count} />
       </div>
       {batch.hit_count > 0 && (
@@ -92,10 +90,15 @@ export function BatchResults({ batch }: { batch: BatchDetail }) {
         </CardHeader>
         <CardContent className="space-y-1 text-sm text-slate-600">
           <p>
-            Reconciliation: {batch.total_rows} rows = {batch.screened_count} screened +{" "}
-            {batch.skipped_count} skipped + {batch.error_count} errors
-            {batch.pending_count ? ` + ${batch.pending_count} not processed` : ""}{" "}
-            {accounted === batch.total_rows ? "✓" : "— does not reconcile"}
+            {batch.pending_count === 0
+              ? `All ${batch.total_rows} rows processed.`
+              : `${batch.total_rows - batch.pending_count} of ${batch.total_rows} rows processed; ${batch.pending_count} not processed.`}{" "}
+            A row can hold several subjects (for example a board member and an
+            executive): {batch.screened_count} screened, {batch.skipped_count} skipped
+            with a reason
+            {batch.error_count ? `, ${batch.error_count} with errors` : ""}. The
+            report&apos;s Summary sheet reconciles every row, and its Data quality
+            sheet lists every flag.
           </p>
           {batch.list_versions.map((v) => (
             <p key={v.list_sync_id}>
@@ -152,8 +155,7 @@ export function BatchResults({ batch }: { batch: BatchDetail }) {
             <TableHeader>
               <TableRow>
                 <TableHead className="w-16">Row</TableHead>
-                <TableHead>Name screened</TableHead>
-                <TableHead>Record ID</TableHead>
+                <TableHead>Subject</TableHead>
                 <TableHead>List entry</TableHead>
                 <TableHead>List / reference</TableHead>
                 <TableHead className="text-right">Score</TableHead>
@@ -181,11 +183,8 @@ export function BatchResults({ batch }: { batch: BatchDetail }) {
                       <TableCell className="align-top text-slate-500">
                         {i === 0 ? row.row_number : ""}
                       </TableCell>
-                      <TableCell className="align-top font-medium">
-                        {i === 0 ? row.fields.name : ""}
-                      </TableCell>
-                      <TableCell className="align-top text-slate-500">
-                        {i === 0 ? (row.fields.record_id ?? "—") : ""}
+                      <TableCell className="align-top">
+                        {i === 0 && <Subject row={row} />}
                       </TableCell>
                       <TableCell>
                         <p>{hit.primary_name}</p>
@@ -259,7 +258,7 @@ export function BatchResults({ batch }: { batch: BatchDetail }) {
                   >
                     {tab === "all"
                       ? "No potential matches in this file."
-                      : "No rows in this view."}
+                      : "No potential matches in this view."}
                   </TableCell>
                 </TableRow>
               )}
@@ -269,7 +268,7 @@ export function BatchResults({ batch }: { batch: BatchDetail }) {
         {rows.data && totalPages > 1 && (
           <div className="flex items-center justify-between text-sm text-slate-600">
             <span>
-              Page {page} of {totalPages} — {rows.data.total} rows
+              Page {page} of {totalPages} — {rows.data.total} subjects
             </span>
             <div className="flex gap-2">
               <Button
@@ -292,6 +291,50 @@ export function BatchResults({ batch }: { batch: BatchDetail }) {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** Who the line is about: name, group, role, context, and how the cell was read. */
+function Subject({ row }: { row: BatchRow }) {
+  const context = Object.entries(row.context).filter(([, v]) => v);
+  const alsoRows = row.fields.also_rows ?? [];
+  return (
+    <div className="space-y-1">
+      <p className="font-medium">{row.fields.name}</p>
+      <p className="text-xs text-slate-500">
+        {row.group_label}
+        {row.role ? ` · ${row.role}` : ""}
+        {row.fields.record_id ? ` · ID ${row.fields.record_id}` : ""}
+      </p>
+      {context.map(([label, value]) => (
+        <p key={label} className="text-xs text-slate-500">
+          {label}: {value}
+        </p>
+      ))}
+      {row.original && row.original !== row.fields.name && (
+        <p className="text-xs text-slate-400">as written: {row.original}</p>
+      )}
+      {row.notes.length > 0 && (
+        <p className="text-xs text-slate-400">{row.notes.join("; ")}</p>
+      )}
+      {alsoRows.length > 0 && (
+        <p className="text-xs text-slate-400">also on rows {alsoRows.join(", ")}</p>
+      )}
+      {row.flags.length > 0 && (
+        <div className="flex flex-wrap gap-1 pt-1">
+          {row.flags.map((flag) => (
+            <Badge
+              key={flag.code}
+              variant="outline"
+              className="border-amber-300 bg-amber-50 text-amber-900"
+              title={flag.text}
+            >
+              {flag.text}
+            </Badge>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
