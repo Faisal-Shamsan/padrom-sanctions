@@ -22,7 +22,11 @@ import src.screening.models  # noqa: F401 — registers ScreeningLog in metadata
 config = context.config
 
 # Inject the real DB URL from pydantic-settings (overrides alembic.ini placeholder)
-config.set_main_option("sqlalchemy.url", settings.database_url)
+# "%" must be doubled: alembic.ini values go through ConfigParser interpolation,
+# and a password may contain it
+config.set_main_option(
+    "sqlalchemy.url", settings.database_url.get_secret_value().replace("%", "%%")
+)
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)

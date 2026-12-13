@@ -98,7 +98,7 @@ export default function BatchPage() {
       </div>
 
       <Alert>
-        <AlertTitle>Proof of concept</AlertTitle>
+        <AlertTitle>No sign-in yet</AlertTitle>
         <AlertDescription>
           This system has no login. Do not upload real personal data (such as
           CNPs) unless your data protection officer has approved it. Use
@@ -151,7 +151,7 @@ export default function BatchPage() {
                       <Input placeholder="Recorded in the audit trail" {...field} />
                     </FormControl>
                     <FormDescription>
-                      Self-declared — there is no login in this proof of concept.
+                      Self-declared: sign-in is not available yet.
                     </FormDescription>
                     <FormMessage />
                   </FormItem>

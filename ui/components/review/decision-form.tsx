@@ -209,7 +209,7 @@ export function DecisionForm({
                 <Input placeholder="Your name" {...field} />
               </FormControl>
               <FormDescription>
-                Not verified: this proof of concept has no sign-in.
+                Not verified: sign-in is not available yet.
               </FormDescription>
               <FormMessage />
             </FormItem>

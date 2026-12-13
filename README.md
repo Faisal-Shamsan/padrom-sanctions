@@ -1,7 +1,10 @@
 # PADROM Sanctions Screening
 
-> **PoC notice** — This is a proof-of-concept built during a 3-month internship.
-> It is **not** a production-grade AML system and must not be used as one.
+> **Status** — Started as an internship proof of concept, now being prepared for
+> production use at PADROM. Still missing before go-live: user accounts and roles,
+> scheduled list sync with alerting, re-screening after list updates, and tested
+> backups. Until sign-in exists, do not load real personal data without the data
+> protection officer's approval.
 
 Screens insurance counterparties against the **EU Consolidated Sanctions List** and
 the **UN Security Council Consolidated List**. Built for PADROM, Romania's natural
@@ -26,22 +29,36 @@ taken.
 ## Quick start
 
 ```bash
-# 1. Copy environment files
+# 1. Copy environment files, then set POSTGRES_PASSWORD in compose/.env
+cp compose/.env.example compose/.env
 cp api/.env.example api/.env && cp ui/.env.example ui/.env.local
 
-# 2. Start all services (db + api + ui) with hot reload
-docker compose -f compose/docker-compose.yml -f compose/docker-compose.override.yml up
+# 2. Start all services (db + api + ui) with hot reload. A one-shot "migrate"
+#    service applies the database migrations before the API starts.
+docker compose -f compose/docker-compose.yml -f compose/docker-compose.override.yml \
+  --env-file compose/.env up
 
-# 3. Apply migrations (compose does not run them)
-docker compose -f compose/docker-compose.yml exec api alembic upgrade head
-
-# 4. Open http://localhost:3000 and run a data sync (Sync page) before screening
+# 3. Open http://localhost:3000 and run a data sync (Sync page) before screening
 ```
 
-After upgrading an existing installation, run the migrations and then a list
-sync: some columns are filled only by a sync (see the development guide).
+After upgrading an existing installation, restart the stack (migrations run
+on start) and then run a list sync: some columns are filled only by a sync (see the development guide).
 
 API interactive docs: http://localhost:8000/docs
+
+## Production
+
+One Linux host with Docker Compose. Caddy terminates TLS and is the only
+published service; the UI is served at `/` and the API at `/api`.
+
+```bash
+cp compose/.env.example compose/.env   # set POSTGRES_PASSWORD, SITE_ADDRESS, CADDY_TLS
+docker compose -f compose/docker-compose.yml -f compose/docker-compose.prod.yml \
+  --env-file compose/.env up -d --build
+```
+
+Migrations run on start. Health: `https://$SITE_ADDRESS/api/health` (alive) and
+`/api/health/ready` (database, worker, list freshness).
 
 ## Documentation
 

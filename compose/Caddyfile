@@ -1,0 +1,43 @@
+# Reverse proxy for production: TLS, one origin, /api to the API.
+#
+# SITE_ADDRESS  host name users open, e.g. screening.padrom.internal
+# CADDY_TLS     how to get the certificate:
+#   internal                              Caddy's own CA (default; install
+#                                          its root on clients, or use the
+#                                          next option)
+#   /certs/cert.pem /certs/key.pem        PADROM's certificate, mounted in
+#                                          compose/certs/
+#   ops@example.org                       public ACME (Let's Encrypt): only
+#                                          if the name is reachable from the
+#                                          internet
+
+{$SITE_ADDRESS:localhost} {
+	tls {$CADDY_TLS:internal}
+
+	encode zstd gzip
+
+	# Uploads are limited to 10 MB by the API; leave room for the multipart
+	# envelope
+	request_body {
+		max_size 12MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	# /api/v1/... -> api:8000/v1/... (the prefix is removed)
+	handle_path /api/* {
+		reverse_proxy api:8000
+	}
+
+	handle {
+		reverse_proxy ui:3000
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

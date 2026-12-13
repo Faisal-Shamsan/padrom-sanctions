@@ -38,4 +38,6 @@ Thumbs.db
 
 # OS
 .DS_Store
+
+# Real client data and anything derived from it: never commit
 local-data/

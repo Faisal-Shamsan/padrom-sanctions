@@ -15,9 +15,11 @@ import type {
   SyncResponse,
 } from "./types";
 
-// Base URL is set at build time via NEXT_PUBLIC_API_URL.
-// The fallback is only used in local dev without a .env.local.
-const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+// The API is reached on the UI's own origin under /api: the reverse proxy
+// (production) or the Next.js rewrite in next.config.ts (dev, compose) forwards
+// it. NEXT_PUBLIC_API_URL can still point the browser at another origin; that
+// needs CORS on the API and is baked in at build time.
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api";
 
 // ---------------------------------------------------------------------------
 // Internal helper — centralises error handling and JSON parsing

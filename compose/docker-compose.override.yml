@@ -4,9 +4,23 @@
 #
 # Usage (from repo root):
 #   docker compose -f compose/docker-compose.yml \
-#                  -f compose/docker-compose.override.yml up
+#                  -f compose/docker-compose.override.yml --env-file compose/.env up
 
 services:
+  db:
+    # Dev only: reach the database from the host (psql, alembic, tests)
+    ports:
+      - "5432:5432"
+
+  migrate:
+    build:
+      target: builder
+    volumes:
+      - ../api/src:/app/src:ro
+      - ../api/alembic:/app/alembic:ro
+      - ../api/alembic.ini:/app/alembic.ini:ro
+    command: /app/.venv/bin/alembic upgrade head
+
   api:
     # Use the builder stage which has dev deps (pytest, ruff, mypy)
     build:
@@ -20,6 +34,10 @@ services:
     command: /app/.venv/bin/uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload
     environment:
       DEBUG: "true"
+      ENVIRONMENT: development
+    # Dev only: /docs and direct API calls from the host
+    ports:
+      - "8000:8000"
 
   ui:
     # Override the build entirely — run the dev server directly from source
@@ -31,4 +49,6 @@ services:
       # container's node_modules (different OS / arch may differ)
       - /app/node_modules
       - /app/.next
+    environment:
+      API_PROXY_TARGET: http://api:8000
     command: pnpm dev

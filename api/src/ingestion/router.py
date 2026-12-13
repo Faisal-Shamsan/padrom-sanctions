@@ -1,6 +1,7 @@
 import xml.etree.ElementTree as ET
 
 import httpx
+from defusedxml import DefusedXmlException
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,7 +17,12 @@ async def sync(session: AsyncSession = Depends(get_db)) -> SyncResponse:  # noqa
     """Trigger a full refresh of the EU and UN sanctions lists."""
     try:
         return await service.run_full_sync(session)
-    except (httpx.HTTPError, ET.ParseError, service.EmptyListError) as exc:
+    except (
+        httpx.HTTPError,
+        ET.ParseError,
+        DefusedXmlException,
+        service.EmptyListError,
+    ) as exc:
         # Keep the previous lists intact: nothing from a failed sync is committed
         await session.rollback()
         raise HTTPException(status_code=502, detail=str(exc)) from exc

@@ -15,6 +15,7 @@ from src.batch.schemas import (
 )
 from src.config import settings
 from src.database import get_db
+from src.ops import attachment
 
 router = APIRouter(tags=["batch"])
 
@@ -130,5 +131,5 @@ async def export_batch(
     return Response(
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": attachment(filename)},
     )

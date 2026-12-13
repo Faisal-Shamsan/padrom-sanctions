@@ -44,6 +44,3 @@ jobs:
 
       - name: Next.js build
         run: pnpm build
-        env:
-          # Provide a dummy value so NEXT_PUBLIC_API_URL is defined at build time
-          NEXT_PUBLIC_API_URL: http://localhost:8000

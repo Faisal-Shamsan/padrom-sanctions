@@ -22,6 +22,9 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 
 ENV NEXT_TELEMETRY_DISABLED=1
+# The /api rewrite target is fixed at build time (next.config.ts)
+ARG API_PROXY_TARGET=http://api:8000
+ENV API_PROXY_TARGET=${API_PROXY_TARGET}
 RUN pnpm build
 
 # ── runtime ───────────────────────────────────────────────────────────────────
