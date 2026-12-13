@@ -16,9 +16,9 @@ from datetime import date
 from enum import StrEnum
 from typing import Any
 
-from src.screening.countries import country_code, country_name
+from src.screening.countries import country_name, read_countries
 
-EVIDENCE_VERSION = "1.0.0"
+EVIDENCE_VERSION = "1.1.0"
 
 # "circa 1963" on a list is read as 1961-1965
 CIRCA_YEARS = 2
@@ -65,6 +65,8 @@ class InputDate:
     def __str__(self) -> str:
         if self.full:
             return f"{self.year:04d}-{self.month:02d}-{self.day:02d}"
+        if self.month is not None:
+            return f"{self.year:04d}-{self.month:02d}"
         return str(self.year)
 
 
@@ -75,6 +77,36 @@ class InputDate:
 _YMD = re.compile(r"^(\d{4})[-./](\d{1,2})[-./](\d{1,2})(?:[ T].*)?$")
 _DMY = re.compile(r"^(\d{1,2})[-./](\d{1,2})[-./](\d{4})$")  # Romanian: day first
 _YEAR = re.compile(r"^(\d{4})$")
+_MY_NUMERIC = re.compile(r"^(\d{1,2})[-./](\d{4})$")  # 01/1975
+_YM_NUMERIC = re.compile(r"^(\d{4})[-./](\d{1,2})$")  # 1975-01
+_MY_NAMED = re.compile(r"^([^\W\d_]+)\.?[\s\-./]*(\d{4})$")  # jan 1975, Jan-1975
+
+# English and Romanian month names and their usual abbreviations, folded
+_MONTHS: dict[str, int] = {}
+for _number, _names in enumerate(
+    (
+        "jan january ian ianuarie",
+        "feb february februarie",
+        "mar march martie",
+        "apr april aprilie",
+        "may mai",
+        "jun june iun iunie",
+        "jul july iul iulie",
+        "aug august",
+        "sep sept september septembrie",
+        "oct october octombrie",
+        "nov november noi noiembrie",
+        "dec december decembrie",
+    ),
+    start=1,
+):
+    for _name in _names.split():
+        _MONTHS[_name] = _number
+
+# Values that mean "no date given", not an unreadable date
+NO_DATA_MARKERS = frozenset(
+    {"n/a", "na", "n.a.", "-", "--", "?", "unknown", "necunoscut", "nil", "none"}
+)
 
 
 def _valid(year: int, month: int, day: int) -> InputDate | None:
@@ -85,8 +117,15 @@ def _valid(year: int, month: int, day: int) -> InputDate | None:
     return InputDate(year, month, day)
 
 
+def _year_month(year: int, month: int) -> InputDate | None:
+    if not (1800 <= year <= 2100 and 1 <= month <= 12):
+        return None
+    return InputDate(year, month)
+
+
 def parse_input_date(value: str | None) -> InputDate | None:
-    """ISO dates, DD.MM.YYYY / DD/MM/YYYY / DD-MM-YYYY (day first), or a year."""
+    """ISO dates, DD.MM.YYYY / DD/MM/YYYY / DD-MM-YYYY (day first), a month and
+    year (01/1975, 1975-01, "jan 1975", "ianuarie 1975"), or a year."""
     text = (value or "").strip()
     if m := _YMD.match(text):
         return _valid(int(m[1]), int(m[2]), int(m[3]))
@@ -95,7 +134,20 @@ def parse_input_date(value: str | None) -> InputDate | None:
     if m := _YEAR.match(text):
         year = int(m[1])
         return InputDate(year) if 1800 <= year <= 2100 else None
+    if m := _MY_NUMERIC.match(text):
+        return _year_month(int(m[2]), int(m[1]))
+    if m := _YM_NUMERIC.match(text):
+        return _year_month(int(m[1]), int(m[2]))
+    if m := _MY_NAMED.match(text):
+        month = _MONTHS.get(m[1].lower())
+        return _year_month(int(m[2]), month) if month else None
     return None
+
+
+def is_no_data(value: str | None) -> bool:
+    """Empty, or a placeholder such as "N/A" that means nothing was given."""
+    text = (value or "").strip().lower()
+    return not text or text in NO_DATA_MARKERS
 
 
 _CNP_WEIGHTS = (2, 7, 9, 1, 4, 6, 3, 5, 8, 2, 7, 9)
@@ -171,7 +223,11 @@ def _compare_one(given: InputDate, bd: Mapping[str, Any]) -> CheckResult:
                 if given.year == listed.year
                 else CheckResult.MISMATCH
             )
-        return CheckResult.MATCH if given.year == listed.year else CheckResult.MISMATCH
+        if given.year != listed.year:
+            return CheckResult.MISMATCH
+        if given.month is not None and given.month != listed.month:
+            return CheckResult.PARTIAL
+        return CheckResult.MATCH
 
     if year:
         if abs(given.year - int(year)) > slack:
@@ -194,7 +250,8 @@ def _compare_one(given: InputDate, bd: Mapping[str, Any]) -> CheckResult:
 def check_date_of_birth(
     inputs: Mapping[str, Any], details: Mapping[str, Any] | None
 ) -> Check:
-    given = parse_input_date(inputs.get("date_of_birth"))
+    raw = inputs.get("date_of_birth")
+    given = parse_input_date(raw)
     source = "file"
     if given is None:
         given = cnp_birth_date(inputs.get("national_id"))
@@ -202,7 +259,11 @@ def check_date_of_birth(
     listed = birth_dates(details)
     listed_text = ", ".join(format_birth_date(bd) for bd in listed)
     if given is None:
-        detail = "No date of birth in the file"
+        detail = (
+            "No date of birth in the file"
+            if is_no_data(raw)
+            else f"Date of birth {str(raw).strip()!r} in the file not understood"
+        )
         return Check(
             CheckResult.UNKNOWN, f"{detail}; list: {listed_text}" if listed else detail
         )
@@ -227,21 +288,38 @@ def check_country(
         return Check(
             CheckResult.UNKNOWN, f"{detail}; list: {listed}" if listed else detail
         )
-    code = country_code(raw)
-    if code is None:
+    reading = read_countries(raw)
+    if reading.empty:
+        return Check(CheckResult.UNKNOWN, f"No country in the file ({raw!r})")
+    if not reading.matches:
         return Check(CheckResult.UNKNOWN, f"Country {raw!r} not recognised")
+    given = ", ".join(str(m) for m in reading.matches)
+    if reading.unrecognised:
+        given += "; not recognised: " + ", ".join(repr(u) for u in reading.unrecognised)
     if not (nationalities or linked):
-        return Check(CheckResult.UNKNOWN, f"file {code}; list gives no country")
-    if code in nationalities:
+        return Check(CheckResult.UNKNOWN, f"file {given}; list gives no country")
+    for match in reading.matches:
+        if match.code in nationalities:
+            return Check(
+                CheckResult.MATCH,
+                f"file {given}: {match.code} is a nationality of the listed party",
+            )
+    for match in reading.matches:
+        if match.code in linked:
+            return Check(
+                CheckResult.MATCH,
+                f"file {given}: {match.code} ({country_name(match.code)}) is a "
+                "birth place or address on the list",
+            )
+    if any(m.approximate for m in reading.matches) or reading.unrecognised:
+        # A mismatch is what lets a reviewer clear a hit, so it must rest on
+        # an exact reading of every value in the cell.
         return Check(
-            CheckResult.MATCH, f"file {code}: a nationality of the listed party"
+            CheckResult.UNKNOWN,
+            f"file {given}; list: {listed}. Not a confirmed mismatch: part of the "
+            "file value was read approximately or not recognised",
         )
-    if code in linked:
-        return Check(
-            CheckResult.MATCH,
-            f"file {code} ({country_name(code)}): birth place or address on the list",
-        )
-    return Check(CheckResult.MISMATCH, f"file {code}; list: {listed}")
+    return Check(CheckResult.MISMATCH, f"file {given}; list: {listed}")
 
 
 def check_entity_type(inputs: Mapping[str, Any], listed_type: str) -> Check:
