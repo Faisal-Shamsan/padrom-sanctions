@@ -1,8 +1,8 @@
 # ADR 0009: Several subjects per row, context columns and name-cell parsing
 
 **Date:** 2026-12-12
-**Status:** Proposed (for owner approval); revised 2026-12-13 to match the
-implementation
+**Status:** Accepted (approved by the system owner on 2026-12-13, after the
+revision of the same day that brought it in line with the implementation)
 **Amends:** ADR 0005 (mapping model, what is kept after start); ADR 0006 (the
 subject key when a file has no ID column)
 
