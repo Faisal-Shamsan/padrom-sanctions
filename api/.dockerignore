@@ -1,3 +1,5 @@
+# Keep the build context small and free of local state.
+# alembic/versions/ must NOT be listed here: the image runs the migrations.
 .venv/
 __pycache__/
 *.py[cod]
@@ -5,6 +7,6 @@ __pycache__/
 .ruff_cache/
 .pytest_cache/
 .env
+.env.*
 tests/
-alembic/versions/
 *.md
