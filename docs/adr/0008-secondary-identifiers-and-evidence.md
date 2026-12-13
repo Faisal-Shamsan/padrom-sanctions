@@ -1,7 +1,8 @@
 # ADR 0008: Secondary identifiers and review evidence
 
 **Date:** 2026-12-10
-**Status:** Proposed
+**Status:** Accepted (approved by the system owner on 2026-12-13, including the
+amendment of 2026-12-12 on nationality cells)
 **Related:** ADR 0004 (ingestion), ADR 0005 (batch), ADR 0006 (hit snapshots,
 review), ADR 0007 (normaliser)
 
