@@ -1,0 +1,120 @@
+name: Deploy CI
+
+# What cannot be checked on a developer machine without Docker: migrations
+# against a real Postgres, the images, the compose files, and the full stack
+# starting behind the TLS proxy.
+
+on:
+  push:
+    paths:
+      - "api/**"
+      - "ui/**"
+      - "compose/**"
+      - ".github/workflows/ci-deploy.yml"
+  pull_request:
+    paths:
+      - "api/**"
+      - "ui/**"
+      - "compose/**"
+      - ".github/workflows/ci-deploy.yml"
+
+jobs:
+  migrations:
+    name: Migrations up, down, up; no model drift
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16.16-alpine
+        env:
+          POSTGRES_USER: padrom
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: padrom
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U padrom" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: api
+    env:
+      DATABASE_URL: postgresql+asyncpg://padrom:ci-only-password@localhost:5432/padrom
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+        with:
+          version: "0.13.1"
+      - run: uv sync --frozen
+      - name: Upgrade to head
+        run: uv run alembic upgrade head
+      - name: Models match the migrations
+        run: uv run alembic check
+      - name: Downgrade to base and upgrade again
+        run: |
+          uv run alembic downgrade base
+          uv run alembic upgrade head
+
+  compose-smoke:
+    name: Compose files, images, and the production stack
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write compose/.env
+        run: |
+          cp compose/.env.example compose/.env
+          sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 16)/" compose/.env
+          sed -i "s/^SITE_ADDRESS=.*/SITE_ADDRESS=localhost/" compose/.env
+
+      - name: Validate compose files
+        run: |
+          docker compose -f compose/docker-compose.yml --env-file compose/.env config -q
+          docker compose -f compose/docker-compose.yml -f compose/docker-compose.override.yml --env-file compose/.env config -q
+          docker compose -f compose/docker-compose.yml -f compose/docker-compose.prod.yml --env-file compose/.env config -q
+
+      - name: Validate the Caddyfile
+        run: |
+          docker run --rm -e SITE_ADDRESS=localhost -e CADDY_TLS=internal \
+            -v "$PWD/compose/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            caddy:2.11-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+
+      - name: Build and start the production stack
+        run: |
+          docker compose -f compose/docker-compose.yml -f compose/docker-compose.prod.yml \
+            --env-file compose/.env up -d --build
+
+      - name: Wait until ready through the proxy
+        run: |
+          for i in $(seq 60); do
+            code=$(curl -sk -o /tmp/ready.json -w '%{http_code}' https://localhost/api/health/ready || true)
+            if [ "$code" = "200" ]; then cat /tmp/ready.json; echo; exit 0; fi
+            sleep 3
+          done
+          echo "not ready after 180 s (last status $code)"; cat /tmp/ready.json || true
+          exit 1
+
+      - name: Check the running stack
+        run: |
+          set -e
+          compose="docker compose -f compose/docker-compose.yml -f compose/docker-compose.prod.yml --env-file compose/.env"
+          # Migrations ran and succeeded
+          test "$(docker inspect -f '{{.State.ExitCode}}' $($compose ps -aq migrate))" = "0"
+          # Database is ready, the worker runs, lists are empty (degraded, not down)
+          grep -q '"database":"ok"' /tmp/ready.json
+          grep -q '"worker":"running"' /tmp/ready.json
+          # UI is served at / with its security headers, HSTS from the proxy
+          curl -skI https://localhost/ | tee /tmp/ui.txt
+          grep -qi '^strict-transport-security:' /tmp/ui.txt
+          grep -qi '^content-security-policy:' /tmp/ui.txt
+          # API docs are not published in production
+          test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/api/docs)" = "404"
+          # Only the proxy publishes ports
+          published=$($compose ps --format json | jq -r 'select(.Service != "proxy") | .Publishers[]? | select(.PublishedPort > 0) | "\(.Service // "")\(.URL):\(.PublishedPort)"')
+          test -z "$published" || { echo "unexpected published ports: $published"; exit 1; }
+
+      - name: Logs on failure
+        if: failure()
+        run: docker compose -f compose/docker-compose.yml -f compose/docker-compose.prod.yml --env-file compose/.env logs --no-color --tail 200
+
+      - name: Stop
+        if: always()
+        run: docker compose -f compose/docker-compose.yml -f compose/docker-compose.prod.yml --env-file compose/.env down -v
