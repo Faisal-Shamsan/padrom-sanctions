@@ -134,4 +134,5 @@ Components are added to `ui/components/ui/` and can be imported as `@/components
 | `CORS_ORIGINS` | api | `["http://localhost:3000"]` | Allowed origins (JSON list) |
 | `DEBUG` | api | `false` | Enable SQLAlchemy query echo |
 | `SCREENING_THRESHOLD` | api | `0.85` | Fuzzy-match threshold — **changing it requires an ADR** |
-| `NEXT_PUBLIC_API_URL` | ui | `http://localhost:8000` | API base URL (baked into bundle) |
+| `API_PROXY_TARGET` | ui | `http://localhost:8000` | Where the UI server forwards `/api/*` (read at build and dev start) |
+| `NEXT_PUBLIC_API_URL` | ui | unset | Optional: browser calls the API on this origin instead of `/api` (baked into bundle; needs `CORS_ORIGINS`) |

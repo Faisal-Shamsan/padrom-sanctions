@@ -6,8 +6,9 @@
 #   docker compose -f compose/docker-compose.yml --env-file compose/.env up -d
 #
 # Start order: db (healthy) -> migrate (runs "alembic upgrade head" once and
-# exits) -> api -> ui. The database port is not published: only the api
-# container reaches it.
+# exits) -> api -> ui. Only the UI port is published: the browser reaches
+# the API at /api on the same origin, and only the api container reaches the
+# database.
 
 x-api-build: &api-build
   context: ../api
@@ -47,9 +48,9 @@ services:
     restart: unless-stopped
     environment:
       <<: *api-env
-      CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:3000"]}
-    ports:
-      - "${API_PORT:-8000}:8000"
+      # Same-origin by default (the UI forwards /api), so no origin is allowed
+      CORS_ORIGINS: ${CORS_ORIGINS:-[]}
+    # No published port: browsers reach the API through the UI at /api
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -65,11 +66,10 @@ services:
     build:
       context: ../ui
       dockerfile: Dockerfile
+      args:
+        # The UI server forwards /api/* here (fixed at build time)
+        API_PROXY_TARGET: http://api:8000
     restart: unless-stopped
-    environment:
-      # This value is baked into the Next.js bundle at build time.
-      # For Docker, the browser talks to the host machine, not the container name.
-      NEXT_PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:8000}
     ports:
       - "${UI_PORT:-3000}:3000"
     depends_on:

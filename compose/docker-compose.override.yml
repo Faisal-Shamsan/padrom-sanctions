@@ -35,6 +35,9 @@ services:
     environment:
       DEBUG: "true"
       ENVIRONMENT: development
+    # Dev only: /docs and direct API calls from the host
+    ports:
+      - "8000:8000"
 
   ui:
     # Override the build entirely — run the dev server directly from source
@@ -46,4 +49,6 @@ services:
       # container's node_modules (different OS / arch may differ)
       - /app/node_modules
       - /app/.next
+    environment:
+      API_PROXY_TARGET: http://api:8000
     command: pnpm dev
