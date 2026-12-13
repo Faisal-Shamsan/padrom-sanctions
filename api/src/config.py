@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     database_url: SecretStr = SecretStr(_DEV_DATABASE_URL)
     cors_origins: list[str] = ["http://localhost:3000"]
     debug: bool = False
+    # json: one object per line, for log collectors. Defaults to json in
+    # production and readable text in development.
+    log_format: Literal["json", "text"] | None = None
+    log_level: str = "INFO"
     screening_threshold: float = 0.85
 
     # Official list feeds (ADR 0002). Configurable so a mirror or proxy can be
@@ -41,6 +45,10 @@ class Settings(BaseSettings):
     batch_stale_after_s: int = 120  # RUNNING with no heartbeat for this long -> requeue
     batch_unstarted_ttl_hours: int = 24  # uploaded-but-never-started batches are purged
     list_max_age_days: int = 7  # older lists produce a stale-list warning
+
+    def model_post_init(self, _context: object) -> None:
+        if self.log_format is None:
+            self.log_format = "json" if self.environment == "production" else "text"
 
     def production_problems(self) -> list[str]:
         """Why these settings are unsafe in production (empty when fine)."""
