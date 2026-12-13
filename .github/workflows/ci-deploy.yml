@@ -40,7 +40,7 @@ jobs:
       DATABASE_URL: postgresql+asyncpg://padrom:ci-only-password@localhost:5432/padrom
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v3
+      - uses: astral-sh/setup-uv@v7
         with:
           version: "0.13.1"
       - run: uv sync --frozen
