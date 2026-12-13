@@ -43,4 +43,8 @@ USER app
 
 EXPOSE 8000
 
-CMD ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# --proxy-headers: client address and scheme from the reverse proxy. Any
+# sender is trusted because the API port is reachable only inside the compose
+# network. Access logging is done by the app (with request IDs).
+CMD ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000", \
+     "--proxy-headers", "--forwarded-allow-ips", "*", "--no-access-log"]

@@ -43,6 +43,20 @@ on start) and then run a list sync: some columns are filled only by a sync (see 
 
 API interactive docs: http://localhost:8000/docs
 
+## Production
+
+One Linux host with Docker Compose. Caddy terminates TLS and is the only
+published service; the UI is served at `/` and the API at `/api`.
+
+```bash
+cp compose/.env.example compose/.env   # set POSTGRES_PASSWORD, SITE_ADDRESS, CADDY_TLS
+docker compose -f compose/docker-compose.yml -f compose/docker-compose.prod.yml \
+  --env-file compose/.env up -d --build
+```
+
+Migrations run on start. Health: `https://$SITE_ADDRESS/api/health` (alive) and
+`/api/health/ready` (database, worker, list freshness).
+
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md)
