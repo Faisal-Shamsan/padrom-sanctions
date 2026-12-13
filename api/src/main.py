@@ -37,7 +37,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(
     title="PADROM Sanctions Screening API",
     version="0.1.0",
-    description="Screens insurance counterparties against the EU and UN sanctions lists.",
+    description="Screens insurance counterparties against the EU and UN lists.",
     lifespan=lifespan,
     # The interactive docs describe every endpoint; not published in production
     docs_url=None if settings.environment == "production" else "/docs",
