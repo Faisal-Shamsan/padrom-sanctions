@@ -1,7 +1,8 @@
 # ADR 0009: Several subjects per row, context columns and name-cell parsing
 
 **Date:** 2026-12-12
-**Status:** Proposed (for owner approval)
+**Status:** Proposed (for owner approval); revised 2026-12-13 to match the
+implementation
 **Amends:** ADR 0005 (mapping model, what is kept after start); ADR 0006 (the
 subject key when a file has no ID column)
 
@@ -96,11 +97,17 @@ exactly what was screened.
 | Role prefix `Role: Name` | yes | yes | yes |
 | Trailing `(…)` as role | yes | no (part of names: `Holdings (Ireland) Ltd`) | no |
 | `Name, Role` when the part after the comma is a known role word | yes | no | no |
+| Trailing role abbreviation (`Name CEO`; only when 3+ words remain, from a fixed list: CEO, CFO, COO, CUO, CRO…) | yes | no | no |
+| Former name: a part written `(ex Name)`, `former Name`, `f/k/a Name` or `fosta Name`, usually on its own line | screened as a separate name; a note | same | same |
 | `SURNAME, Given` (one comma, the other part not a role) | read as one name; a note | no | no |
 | Honorific prefixes (`Mr`, `Dr`, `Prof`, `Dl`, `Dna`…) | removed; a note | no | no |
 | Split into several names on newline, `;`, ` / `, ` and `, ` & `, ` și ` | yes | newline and `;` only | newline and `;` only |
 | A comma never splits | yes | yes | yes |
 | Junk tokens (numbers, `Jul-20`); trailing country words only alongside junk | removed; a flag | no | no |
+
+A former name is screened because a listed entity may appear on a sanctions
+list under its old name. In the first real file this gave 21 company names for
+20 reinsurers.
 
 The role lexicon and honorific list live in one data module, extendable without
 code changes. Matching itself also strips leading honorifics (ADR 0010). The
@@ -112,13 +119,23 @@ flag with its row, cell and what the system did.
 
 | Flag | Effect |
 |---|---|
-| `name_is_country` (the name cell is a country or nationality only) | screened and flagged "possible column shift": not skipped, because "Jordan" or "Georgia" can be a real name |
+| `name_is_country` (the name is a country or nationality only, at most 3 words) | screened and flagged "possible column shift": not skipped, because "Jordan" or "Georgia" can be a real name. PERSON and ANY groups only: in an ENTITY group a state can be a real shareholder ("Republic of …") |
 | `name_has_no_letters` | subject skipped |
 | `attributes_without_name` (the group's other columns have values, the name is empty) | subject skipped, so it is accounted for |
 | `name_cleaned` (junk removed) | screened; the original is shown |
-| `free_text` (more than 8 words: a sentence, not a name) | screened; a reviewer should check it |
+| `free_text` (more than 6 words, at least one of them a word typical of a sentence, such as "is", "which", "including" or "este" (the list is in `lexicon.py`): a sentence, not a name) | screened as written; a reviewer should check it. Word count alone is not used, because long insurer names are common |
 | `birth_data_unreadable`, `country_unrecognised` | screened; evidence shows UNKNOWN |
-| `duplicate_subject` (same name and key elsewhere in the batch) | screened, each occurrence; cross-referenced in the report |
+| `duplicate_subject` (the same name and context in two different groups, e.g. a chairman who is also listed as an executive) | screened in each group; each line names the other ("Also Executive (row 12)"). Worked out when the report is built and shown in the report only; it is not stored and the API's subject list does not show it |
+
+### 4a. Repeats within a group are screened once
+A merged cell repeats the same value on every row of its block, so the company
+(or a shareholder) of a 7-row block would be screened 7 times. Within one batch,
+a subject identical to one already recorded in the same group (same name, date
+of birth, country, national id, type, record id and context values, compared
+canonically) is not screened again. The first occurrence lists the other rows
+in `also_rows`, and the report shows them in an "Also on rows" column. Every row
+is still accounted for. Subjects in different groups are never merged: that is
+the `duplicate_subject` case above.
 
 ### 5. Subject key without an ID column (amends ADR 0006)
 ADR 0006 gives a row with no mapped record id no key, so it never inherits a
@@ -144,7 +161,8 @@ the user mapped them.
 **Positive**
 - A due-diligence file of the shape above screens in one upload, with each
   person's group, role and company on the result line.
-- Every cell is accounted for: screened, skipped with a reason, or flagged.
+- Every cell is accounted for: screened, skipped with a reason, flagged, or
+  listed under the subject it repeats.
 - Rescreening the same counterparty list next year carries cleared namesakes
   over, unless their data or the list entry changed.
 
