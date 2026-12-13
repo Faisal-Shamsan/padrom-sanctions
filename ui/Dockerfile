@@ -2,7 +2,7 @@
 # Requires output: "standalone" in next.config.ts for the standalone copy step.
 
 # ── deps ─────────────────────────────────────────────────────────────────────
-FROM node:20-alpine AS deps
+FROM node:26-alpine AS deps
 WORKDIR /app
 
 # Pin pnpm to 10.15.0 — the last major version that supports Node 20.
@@ -13,7 +13,7 @@ COPY package.json pnpm-lock.yaml* ./
 RUN pnpm install --frozen-lockfile
 
 # ── builder ───────────────────────────────────────────────────────────────────
-FROM node:20-alpine AS builder
+FROM node:26-alpine AS builder
 WORKDIR /app
 
 RUN corepack enable && corepack prepare pnpm@10.15.0 --activate
@@ -28,7 +28,7 @@ ENV API_PROXY_TARGET=${API_PROXY_TARGET}
 RUN pnpm build
 
 # ── runtime ───────────────────────────────────────────────────────────────────
-FROM node:20-alpine AS runtime
+FROM node:26-alpine AS runtime
 WORKDIR /app
 
 RUN addgroup --system nodejs && adduser --system nextjs --ingroup nodejs
