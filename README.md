@@ -1,7 +1,10 @@
 # PADROM Sanctions Screening
 
-> **PoC notice** — This is a proof-of-concept built during a 3-month internship.
-> It is **not** a production-grade AML system and must not be used as one.
+> **Status** — Started as an internship proof of concept, now being prepared for
+> production use at PADROM. Still missing before go-live: user accounts and roles,
+> scheduled list sync with alerting, re-screening after list updates, and tested
+> backups. Until sign-in exists, do not load real personal data without the data
+> protection officer's approval.
 
 Screens insurance counterparties against the **EU Consolidated Sanctions List** and
 the **UN Security Council Consolidated List**. Built for PADROM, Romania's natural

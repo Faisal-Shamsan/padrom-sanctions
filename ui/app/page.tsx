@@ -17,7 +17,7 @@ export default function HomePage() {
           PADROM Sanctions Screening
         </h1>
         <p className="mt-1 text-sm text-slate-500">
-          Proof-of-concept — EU Consolidated List &amp; UN Security Council List
+          EU Consolidated List &amp; UN Security Council List
         </p>
       </div>
 

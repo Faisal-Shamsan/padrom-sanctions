@@ -1,10 +1,12 @@
 # PADROM Sanctions Screening — Project Context
 
 ## Overview
-Proof-of-concept microservice that screens insurance counterparties (policyholders,
-claimants, brokers, suppliers, reinsurance partners) against the EU Consolidated
-Sanctions List and the UN Security Council Consolidated List. Built for PADROM,
-Romania's natural disaster insurance pool. **This is a PoC — not a production AML system.**
+Service that screens insurance counterparties (policyholders, claimants, brokers,
+suppliers, reinsurance partners) against the EU Consolidated Sanctions List and the
+UN Security Council Consolidated List. Built for PADROM, Romania's natural disaster
+insurance pool. It started as an internship PoC and is now being prepared for
+production use: treat it as a compliance control at a regulated insurer (tests,
+ADRs, audit trail, no shortcuts with personal data).
 
 ## Monorepo layout
 ```
@@ -28,7 +30,7 @@ padrom-sanctions/
 | Data fetch   | TanStack Query v5                                    |
 | Forms        | React Hook Form + Zod                                |
 | Pkg managers | uv (API), pnpm (UI)                                  |
-| Containers   | Docker Compose (no Kubernetes — PoC)                 |
+| Containers   | Docker Compose on one host, Caddy for TLS            |
 | CI           | GitHub Actions                                       |
 
 ## Key commands
@@ -76,7 +78,8 @@ pnpm dlx shadcn@latest add button
 2. **Never change fuzzy-matching thresholds** without a new ADR in `docs/adr/`
 3. **No business logic in the UI** — the UI calls the API; it never touches the DB
 4. **All DB access via async session** — no sync SQLAlchemy calls
-5. **PoC scope**: no Kubernetes, Redis, Elasticsearch, or Kafka — keep it simple
+5. **Keep the infrastructure simple**: one host, Docker Compose, PostgreSQL. Kubernetes,
+   Redis, Elasticsearch, Kafka or any new service need an ADR that justifies them
 
 ## Architecture decisions
 See `docs/adr/` for formal records.

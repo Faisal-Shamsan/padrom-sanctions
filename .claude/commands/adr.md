@@ -8,7 +8,7 @@ An ADR **must** be written (and linked in the PR description) before merging any
 2. Introduces or removes an external dependency or third-party integration
 3. Changes the database schema in a non-trivial way (beyond adding plain CRUD columns)
 4. Alters the API contract between the UI and the API service (new fields, renamed fields, status codes)
-5. Deviates from the PoC constraints (no Kubernetes, Redis, Elasticsearch, or Kafka)
+5. Adds infrastructure beyond one host, Docker Compose and PostgreSQL (e.g. Kubernetes, Redis, Elasticsearch, Kafka)
 
 If none of these apply, no ADR is needed — skip this skill.
 
