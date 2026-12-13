@@ -58,6 +58,16 @@ async def _upload(client: AsyncClient, csv: str = CSV, **form: str) -> dict[str,
     return data
 
 
+def _group0(mapping: dict[str, Any]) -> dict[str, int]:
+    """The column fields of a (single-group) mapping, as the flat ADR 0005 shape."""
+    assert len(mapping["groups"]) == 1
+    return {
+        k: v
+        for k, v in mapping["groups"][0].items()
+        if isinstance(v, int) and not isinstance(v, bool)
+    }
+
+
 async def _run_worker(session: AsyncSession) -> None:
     batch_id = await worker.claim_next_batch(session)
     assert batch_id is not None
@@ -73,7 +83,7 @@ async def test_upload_returns_preview_and_suggested_mapping(
     assert data["total_rows"] == 5
     assert data["headers"] == ["Cod client", "Nume", "Prenume", "CNP", "Observatii"]
     assert data["preview_rows"][0][:3] == ["C-1", "Bout", "Viktor"]
-    suggested = {k: v for k, v in data["suggested_mapping"].items() if v is not None}
+    suggested = _group0(data["suggested_mapping"])
     assert suggested == MAPPING
     assert len(data["file_sha256"]) == 64
     assert data["created_by"] == "Test Reviewer"
@@ -157,13 +167,20 @@ async def test_full_batch_flow(
     assert by_row[2]["hits"][0]["list_external_id"] == "EU-BOUT"
     assert by_row[3]["result"] == "NO_MATCH"
     assert by_row[4]["skip_reason"] == "Blank row"
-    assert by_row[5]["skip_reason"] == "No name in the mapped column(s)"
+    # A CNP but no name: accounted for, with the reason (ADR 0009)
+    assert by_row[5]["skip_reason"] == (
+        "The group's other columns have values but its name cell is empty"
+    )
     # Only mapped columns are retained (the "Observatii" column is gone)
     assert by_row[2]["fields"] == {
         "name": "Viktor Bout",
         "record_id": "C-1",
         "national_id": "1700101123456",
+        "group": "Counterparty",
+        "kind": "ANY",
     }
+    assert by_row[2]["original"] == "Viktor Bout"
+    assert by_row[2]["context"] == {}
 
     hits_only = (await client.get(f"/v1/batch/{batch_id}/rows?only_hits=true")).json()
     assert [r["row_number"] for r in hits_only["items"]] == [2, 6]
@@ -302,7 +319,7 @@ async def test_same_layout_reuses_previous_mapping(
     await client.post(f"/v1/batch/{first['batch_id']}/start", json={"mapping": custom})
 
     second = await _upload(client)
-    suggested = {k: v for k, v in second["suggested_mapping"].items() if v is not None}
+    suggested = _group0(second["suggested_mapping"])
     assert suggested == custom
     assert second["mapping_reused_from"] == first["batch_id"]
 
@@ -352,7 +369,7 @@ async def test_deliberately_unmapped_column_is_not_re_proposed(
         f"/v1/batch/{first['batch_id']}/start", json={"mapping": without_cnp}
     )
     second = await _upload(client)
-    suggested = {k: v for k, v in second["suggested_mapping"].items() if v is not None}
+    suggested = _group0(second["suggested_mapping"])
     assert suggested == without_cnp
     assert second["mapping_additions"] == []
 
@@ -374,7 +391,7 @@ async def test_newly_recognised_column_is_added_to_reused_mapping(
     )
 
     second = await _upload(client)
-    suggested = {k: v for k, v in second["suggested_mapping"].items() if v is not None}
+    suggested = _group0(second["suggested_mapping"])
     assert suggested == MAPPING
     assert second["mapping_additions"] == ["national_id"]
 
@@ -434,7 +451,7 @@ async def test_xlsx_upload_and_excel_export(
     )
     assert upload.status_code == 201, upload.text
     batch = upload.json()
-    suggested = {k: v for k, v in batch["suggested_mapping"].items() if v is not None}
+    suggested = _group0(batch["suggested_mapping"])
     assert suggested == {"record_id": 0, "full_name": 1, "entity_type": 2}
 
     await client.post(
@@ -448,23 +465,25 @@ async def test_xlsx_upload_and_excel_export(
     assert "portofoliu" in response.headers["content-disposition"]
 
     report = load_workbook(io.BytesIO(response.content))
-    assert report.sheetnames == ["Summary", "Results", "Hits", "Skipped"]
+    assert report.sheetnames == [
+        "Summary", "By group", "Results", "Hits", "Data quality", "Skipped",
+    ]  # fmt: skip
 
     summary = {row[0]: row[1] for row in report["Summary"].iter_rows(values_only=True)}
     assert summary["Rows in file"] == 4
-    assert summary["Screened"] == 3
-    assert summary["Skipped"] == 1
-    assert (
-        summary["Reconciles (rows = screened + skipped + errors + not processed)"]
-        == "YES"
-    )
-    assert summary["Rows with potential matches"] == 1
+    assert summary["Subjects screened"] == 3
+    assert summary["Subjects skipped (with a reason)"] == 1
+    assert summary["Rows covered by a result line"] == 4
+    assert summary["Reconciles (rows = covered + not processed)"] == "YES"
+    assert summary["Subjects with potential matches"] == 1
     assert "EU synced" in summary["Lists screened against"]
 
     results = list(report["Results"].iter_rows(values_only=True))
-    assert results[0][:4] == ("Row", "Name screened", "Record ID", "Type (as in file)")
+    assert results[0][:5] == (
+        "Row", "Name as written", "Name screened", "Also on rows", "Record ID",
+    )  # fmt: skip
     # Formula text is stored as a plain string, never as a formula
-    hostile = next(r for r in results[1:] if r[2] == "C-2")
+    hostile = next(r for r in results[1:] if r[4] == "C-2")
     assert hostile[1].startswith("'=HYPERLINK")
     assert report["Results"]["B3"].data_type == "s"
 

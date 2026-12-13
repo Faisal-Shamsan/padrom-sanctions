@@ -1,7 +1,8 @@
 # ADR 0008: Secondary identifiers and review evidence
 
 **Date:** 2026-12-10
-**Status:** Proposed
+**Status:** Accepted (approved by the system owner on 2026-12-13, including the
+amendment of 2026-12-12 on nationality cells)
 **Related:** ADR 0004 (ingestion), ADR 0005 (batch), ADR 0006 (hit snapshots,
 review), ADR 0007 (normaliser)
 
@@ -125,3 +126,37 @@ reviewer still records the decision (ADR 0006).
   list snapshot it is computed from are immutable.
 - Four more nullable columns; `details` is JSONB, not normalised tables. That is
   enough for display and comparison in a PoC.
+
+## Amendment 2026-12-12: nationality cells (evidence 1.1.0)
+
+Real counterparty files give nationality, not country: "German", "Croată",
+"USA/Bulgarian", "Amercian". Evidence 1.0.0 recognised 6% of such values in a
+real reinsurer file (8 of 126), so the country check was UNKNOWN for almost
+everyone. This amendment changes evidence only; the score, the result and the
+review status are not affected.
+
+- **Demonyms.** English and Romanian nationality adjectives (`demonyms.py`) are
+  part of the country table, on both the file side and the list side. A
+  demonym shared by several countries ("Congolese", "Korean", "Guinean") is
+  left out on purpose and reads as not recognised.
+- **Several values per cell.** File values are split on `/ ; , & +`, "and" and
+  "și" when the whole value is not a country name itself ("Bosnia and
+  Herzegovina" stays one country). The check is MATCH when any of them agrees.
+- **One typo tolerated, file side only.** OSA distance 1, or 2 for values of 11
+  or more letters, with the same first letter, and only when a single country
+  is nearest. The report marks such a reading "approx.". List data keeps the
+  strict lookup.
+- **An approximate or partial reading never produces a MISMATCH.** It can
+  support a MATCH, but a mismatch is what lets a reviewer clear a hit, so it
+  must rest on an exact reading of every value in the cell. Otherwise the
+  result is UNKNOWN, with the reason. Neighbouring names such as Iran/Iraq,
+  Serbia/Syria and Niger/Nigeria are one or two edits apart, which is why
+  this rule exists.
+- **No-data markers** ("N/A", "-", "necunoscut") read as no country, not as
+  an unrecognised one.
+
+Measured on the same file, once one company's column shift was corrected:
+evidence 1.1.0 reads 126 of 126 values, 10 of them approximately (one misspelling
+repeated 9 times, plus one other). On the uncorrected file the 9 that fail are
+birth years sitting in the nationality column. The batch data-quality checks
+(ADR 0009) flag them instead of guessing.

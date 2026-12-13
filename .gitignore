@@ -38,3 +38,4 @@ Thumbs.db
 
 # OS
 .DS_Store
+local-data/

@@ -23,11 +23,17 @@ from typing import Any
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from src.batch.mapping import extract_fields
-from src.batch.models import BatchRow, BatchStatus, RowStatus, ScreeningBatch
-from src.batch.schemas import ColumnMapping
+from src.batch.mapping import SubjectDraft, extract_subjects, subject_key
+from src.batch.models import (
+    BatchRow,
+    BatchStatus,
+    BatchSubject,
+    RowStatus,
+    ScreeningBatch,
+)
+from src.batch.schemas import BatchMapping
 from src.config import settings
-from src.review.priors import Subject, find_prior_decisions, subject_for
+from src.review.priors import Subject, canonical, find_prior_decisions, subject_for
 from src.screening import matcher
 from src.screening.matcher import NameIndex
 from src.screening.service import (
@@ -75,99 +81,149 @@ async def claim_next_batch(session: AsyncSession) -> uuid.UUID | None:
 
 # Mapped fields that identify the counterparty for carrying decisions over
 _SUBJECT_FIELDS = ("name", "date_of_birth", "national_id", "country", "entity_type")
+# ...and those that make two subjects of one group the same subject
+_SAME_SUBJECT_FIELDS = (*_SUBJECT_FIELDS, "record_id")
 
 
-def _subject(fields: dict[str, Any]) -> Subject:
-    """Rows without a mapped record id get no key: row numbers are not stable."""
+def _subject(fields: dict[str, Any], mapping: BatchMapping) -> Subject:
+    """Key: the record id, else key context + name (ADR 0009); else none, as
+    row numbers are not a stable identity."""
     return subject_for(
-        fields.get("record_id"),
+        subject_key(fields, mapping),
         {f: str(fields[f]) for f in _SUBJECT_FIELDS if fields.get(f)},
     )
 
 
-def _skip_reason(fields_name: str, raw_cells: object) -> str | None:
-    if fields_name and matcher.normalise(fields_name):
-        return None
-    if isinstance(raw_cells, list) and not any(raw_cells):
-        return "Blank row"
-    if fields_name:
-        return "Name has no letters or digits"
-    return "No name in the mapped column(s)"
+def _same_subject_key(draft: SubjectDraft) -> str:
+    """Identical subjects of one group are screened once: a company in a merged
+    cell is repeated on every row of its block."""
+    f = draft.fields
+    values = [str(f.get(k) or "") for k in _SAME_SUBJECT_FIELDS]
+    values += [f"{k}={v}" for k, v in sorted((f.get("context") or {}).items())]
+    return f"{draft.group_index}|" + "|".join(canonical(v) for v in values)
+
+
+async def _earlier_subjects(
+    session: AsyncSession, batch_id: uuid.UUID, keys: set[str]
+) -> dict[str, BatchSubject]:
+    if not keys:
+        return {}
+    found = (
+        await session.execute(
+            select(BatchSubject).where(
+                BatchSubject.batch_id == batch_id,
+                BatchSubject.parse["same_as_key"].astext.in_(keys),
+            )
+        )
+    ).scalars()
+    return {str(s.parse["same_as_key"]): s for s in found}
 
 
 async def _process_chunk(
     session: AsyncSession,
     batch: ScreeningBatch,
     rows: list[BatchRow],
-    mapping: ColumnMapping,
+    mapping: BatchMapping,
     index: NameIndex,
     threshold: float,
 ) -> None:
-    to_screen: list[tuple[BatchRow, str, str]] = []  # (row, name, normalised)
+    drafts: list[tuple[BatchRow, SubjectDraft]] = []
     for row in rows:
-        fields = (
-            extract_fields(row.cells, mapping)
-            if isinstance(row.cells, list)
-            else dict(row.cells)
-        )
-        reason = _skip_reason(fields["name"], row.cells)
-        row.cells = fields  # keep only mapped fields from now on
-        if reason:
-            row.status = RowStatus.SKIPPED
-            row.skip_reason = reason
+        cells = row.cells if isinstance(row.cells, list) else []
+        drafts.extend((row, d) for d in extract_subjects(cells, mapping))
+        row.cells = {}  # raw cells are not kept (ADR 0009 §6)
+
+    # Repeats of a subject already seen in this batch are noted, not screened
+    keyed = [(row, d, _same_subject_key(d)) for row, d in drafts if not d.skip_reason]
+    earlier = await _earlier_subjects(session, batch.id, {k for _, _, k in keyed})
+    new_subjects: list[BatchSubject] = []
+    to_screen: list[tuple[BatchSubject, str]] = []  # (subject, normalised name)
+    for row, draft in drafts:
+        if draft.skip_reason:
+            new_subjects.append(_record(batch, row, draft, RowStatus.SKIPPED))
             batch.skipped_count += 1
-        else:
-            to_screen.append((row, fields["name"], matcher.normalise(fields["name"])))
+            continue
+        key = _same_subject_key(draft)
+        if key in earlier:
+            first = earlier[key]
+            first.fields = {
+                **first.fields,
+                "also_rows": [*first.fields.get("also_rows", []), row.row_number],
+            }
+            continue
+        subject = _record(batch, row, draft, RowStatus.SCREENED)
+        subject.parse = {**subject.parse, "same_as_key": key}
+        earlier[key] = subject
+        new_subjects.append(subject)
+        to_screen.append((subject, matcher.normalise(subject.fields["name"])))
+
+    for row in rows:
+        row.status = RowStatus.SCREENED
 
     if to_screen:
-        # Each distinct name is scored once, then fanned out to its rows
-        unique = list(dict.fromkeys(norm for _, _, norm in to_screen))
+        # Each distinct name is scored once, then fanned out to its subjects
+        unique = list(dict.fromkeys(norm for _, norm in to_screen))
         t0 = time.monotonic()
         outcomes = await asyncio.to_thread(index.match_many, unique, threshold)
-        per_row_ms = int((time.monotonic() - t0) * 1000 / len(to_screen))
+        per_subject_ms = int((time.monotonic() - t0) * 1000 / len(to_screen))
         by_name = dict(zip(unique, outcomes, strict=True))
 
         live_ids = await lock_live_entries(
             session, (h.entry.entry_id for o in outcomes for h in o.hits)
         )
-        subjects = {row.id: _subject(row.cells) for row, _, _ in to_screen}
-        hit_subjects = [subjects[r.id] for r, _, n in to_screen if by_name[n].hits]
+        identities = {id(s): _subject(s.fields, mapping) for s, _ in to_screen}
+        hit_subjects = [identities[id(s)] for s, n in to_screen if by_name[n].hits]
         priors = await find_prior_decisions(session, hit_subjects)
 
-        logs, all_hits, links = [], [], []
-        for row, name, norm in to_screen:
+        logs, all_hits = [], []
+        for subject, norm in to_screen:
             outcome = by_name[norm]
+            fields = subject.fields
             log, hits = build_screening_log(
-                external_id=row.cells.get("record_id") or f"row {row.row_number}",
-                queried_name=name,
+                external_id=fields.get("record_id")
+                or f"row {subject.row_number} {fields.get('group', '')}".strip(),
+                queried_name=fields["name"],
                 outcome=outcome,
                 index=index,
                 threshold=threshold,
-                duration_ms=per_row_ms,
+                duration_ms=per_subject_ms,
                 live_ids=live_ids,
-                subject=subjects[row.id],
+                subject=identities[id(subject)],
                 priors=priors,
             )
             log.batch_id = batch.id
             logs.append(log)
             all_hits.extend(hits)
-            links.append((row, log.id))
+            subject.screening_log_id = log.id
             batch.screened_count += 1
             if outcome.hits:
                 batch.hit_row_count += 1
                 batch.hit_count += len(outcome.hits)
 
         # No ORM relationship ties these tables together, so insert the logs
-        # first, then the hits and row updates that reference them.
+        # first, then the hits and subjects that reference them.
         session.add_all(logs)
         await session.flush()
         session.add_all(all_hits)
-        for row, log_id in links:
-            row.screening_log_id = log_id
-            row.status = RowStatus.SCREENED
 
+    session.add_all(new_subjects)
     batch.heartbeat_at = datetime.now(UTC)
     await session.commit()
+
+
+def _record(
+    batch: ScreeningBatch, row: BatchRow, draft: SubjectDraft, status: RowStatus
+) -> BatchSubject:
+    return BatchSubject(
+        batch_id=batch.id,
+        row_number=row.row_number,
+        group_index=draft.group_index,
+        ordinal=draft.ordinal,
+        fields=dict(draft.fields),
+        parse=draft.parse,
+        status=status,
+        skip_reason=draft.skip_reason,
+    )
 
 
 async def process_batch(
@@ -177,7 +233,7 @@ async def process_batch(
     batch = await session.get(ScreeningBatch, batch_id)
     if batch is None or batch.column_mapping is None:
         return
-    mapping = ColumnMapping.model_validate(batch.column_mapping)
+    mapping = BatchMapping.model_validate(batch.column_mapping)
 
     # The index is fixed for the whole run, so one run never mixes list versions.
     # A resumed run may use newer lists; both versions are then recorded.

@@ -24,6 +24,8 @@ from src.config import settings
 from src.screening.matcher import IndexedEntry, NameIndex, normalise
 from tests.eval.corpus import (
     CASES,
+    INTL_FIRST_NAMES,
+    INTL_SURNAMES,
     LIST,
     RO_COMPANIES,
     RO_COMPANY_ACTIVITIES,
@@ -182,6 +184,38 @@ def _dotted_form(name: str) -> str | None:
     return None
 
 
+def _person_tokens(entity_type: str, name: str) -> list[str] | None:
+    """Tokens of a plain Latin-script person name of 2-4 words, else None."""
+    tokens = name.split()
+    if entity_type != "PERSON" or not 2 <= len(tokens) <= 4:
+        return None
+    if not all(
+        t.isalpha() and all("LATIN" in unicodedata.name(c, "") for c in t)
+        for t in tokens
+    ):
+        return None
+    return tokens
+
+
+def _surname_first(t: str, n: str) -> str | None:
+    tokens = _person_tokens(t, n)
+    return " ".join([tokens[-1], *tokens[:-1]]) if tokens else None
+
+
+def _inverted_comma(t: str, n: str) -> str | None:
+    tokens = _person_tokens(t, n)
+    return f"{tokens[-1].upper()}, {' '.join(tokens[:-1])}" if tokens else None
+
+
+def _with_honorific(t: str, n: str) -> str | None:
+    return f"Dr. {n}" if _person_tokens(t, n) else None
+
+
+def _middle_omitted(t: str, n: str) -> str | None:
+    tokens = _person_tokens(t, n)
+    return f"{tokens[0]} {tokens[-1]}" if tokens and len(tokens) >= 3 else None
+
+
 def live_variants(
     names: Sequence[tuple[str, str, str]],
 ) -> dict[str, list[tuple[str, str]]]:
@@ -207,6 +241,12 @@ def live_variants(
             and 2 <= len(n.split()) <= 4
             else None
         ),
+        # How counterparty files write people's names
+        "person_surname_first": _surname_first,
+        "person_inverted_comma": _inverted_comma,
+        "person_honorific": _with_honorific,
+        # Known limit, measured: only first and last name given
+        "person_middle_omitted": _middle_omitted,
     }
     out: dict[str, list[tuple[str, str]]] = {}
     for label, make in variants.items():
@@ -275,12 +315,20 @@ async def _run_live(threshold: float) -> None:
         print(f"  {label:<22}{found:>4}/{len(pairs):<4} ({rate:.1%})")
 
     people = [f"{f} {s}" for f in RO_FIRST_NAMES for s in RO_SURNAMES]
+    intl = [f"{f} {s}" for f in INTL_FIRST_NAMES for s in INTL_SURNAMES]
     groups = {
         "people": people,
+        "people_surname_first": [
+            f"{s} {f}" for f in RO_FIRST_NAMES for s in RO_SURNAMES
+        ],
+        "people_international": intl,
+        "people_international_surname_first": [
+            f"{s} {f}" for f in INTL_FIRST_NAMES for s in INTL_SURNAMES
+        ],
         "companies": list(RO_COMPANIES),
         "companies_generated": ro_company_queries(),
     }
-    print("\nFalse positives on synthetic Romanian counterparties:")
+    print("\nFalse positives on synthetic counterparties (Romanian and international):")
     for label, queries in groups.items():
         outcomes = index.match_many([normalise(q) for q in queries], threshold)
         flagged = [(q, o) for q, o in zip(queries, outcomes, strict=True) if o.hits]

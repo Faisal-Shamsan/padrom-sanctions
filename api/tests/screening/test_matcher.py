@@ -16,12 +16,16 @@ from src.screening.models import MatchedNameKind
 THRESHOLD = 0.85
 
 
-def _entry(external_id: str = "TEST-001", source_list: str = "EU") -> IndexedEntry:
+def _entry(
+    external_id: str = "TEST-001",
+    source_list: str = "EU",
+    entity_type: str = "PERSON",
+) -> IndexedEntry:
     return IndexedEntry(
         entry_id=uuid.uuid4(),
         source_list=source_list,
         external_id=external_id,
-        entity_type="PERSON",
+        entity_type=entity_type,
         primary_name="",
     )
 
@@ -70,7 +74,9 @@ class TestNameIndex:
         outcome = _index(("Viktor Bout", [])).match("john smith", THRESHOLD)
         assert outcome.hits == []
         assert 0.0 < outcome.best_score < THRESHOLD
-        assert outcome.best_score == composite_score("john smith", "viktor bout")
+        assert outcome.best_score == composite_score(
+            "john smith", "viktor bout", person=True
+        )
 
     def test_empty_index_returns_no_hits(self) -> None:
         outcome = _index().match("viktor bout", THRESHOLD)
@@ -87,17 +93,27 @@ class TestNameIndex:
         assert [h.matched_name for h in outcome.hits] == ["Viktor Bout", "Viktor Baut"]
         assert outcome.hits[0].score > outcome.hits[1].score
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason=(
-            "Known v1 recall gap: JaroWinkler is order-sensitive, so a fully "
-            "reordered name scores ~0.75 even though token_sort_ratio is 1.0. "
-            "Fixing it changes the matching formula and needs its own ADR."
-        ),
-    )
-    def test_reordered_name_is_a_hit(self) -> None:
+    def test_reordered_person_name_is_a_hit(self) -> None:
+        """ADR 0010: word order is ignored for persons on the list."""
         outcome = _index(("HUSSEIN Saddam", [])).match("saddam hussein", THRESHOLD)
         assert len(outcome.hits) == 1
+        assert outcome.hits[0].score == 1.0
+
+    def test_inverted_person_name_with_title_is_a_hit(self) -> None:
+        index = _index(("Viktor Anatolyevich BOUT", []))
+        query = normalise("Prof. Dr. BOUT, Viktor Anatolyevich")
+        assert index.match(query, THRESHOLD).hits[0].score == 1.0
+
+    def test_company_name_keeps_its_word_order(self) -> None:
+        """Reordering a company name is not tolerated: order carries meaning."""
+        index = NameIndex.from_rows(
+            [(_entry("E-1", entity_type="ENTITY"), "Trading Euro Bank", [])]
+        )
+        reordered = index.match(normalise("Euro Bank Trading"), THRESHOLD)
+        assert reordered.hits == []
+        assert reordered.best_score == composite_score(
+            "euro bank trading", "trading euro bank"
+        )
 
     def test_alias_equal_to_primary_after_normalisation_stays_primary(self) -> None:
         index = _index(("Viktor BOUT", ["viktor bout", "V. Bout"]))
@@ -157,7 +173,8 @@ def _reference_outcome(
         names = [normalise(n) for n in [primary, *aliases]]
         names = [n for n in names if n]
         if names:
-            scores[i] = max(composite_score(query, n) for n in names)
+            person = i % 2 == 0  # same assignment as the index under test
+            scores[i] = max(composite_score(query, n, person=person) for n in names)
     return scores
 
 
@@ -168,7 +185,10 @@ def test_vectorised_engine_matches_reference_scorer_exactly(seed: int) -> None:
         (_random_name(rng), [_random_name(rng) for _ in range(rng.randint(0, 3))])
         for _ in range(150)
     ]
-    entries = [_entry(f"E-{i:04d}") for i in range(len(corpus))]
+    entries = [
+        _entry(f"E-{i:04d}", entity_type="PERSON" if i % 2 == 0 else "ENTITY")
+        for i in range(len(corpus))
+    ]
     index = NameIndex.from_rows(
         (entries[i], primary, aliases) for i, (primary, aliases) in enumerate(corpus)
     )

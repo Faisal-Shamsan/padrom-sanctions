@@ -13,10 +13,12 @@ from sqlalchemy import ColumnElement, Select, and_, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from src.batch.mapping import header_signature, suggest_mapping
+from src.batch.cells import FLAG_TEXT, Flag
+from src.batch.mapping import header_signature, suggest_batch_mapping
 from src.batch.models import (
     BatchRow,
     BatchStatus,
+    BatchSubject,
     ReviewFilter,
     RowStatus,
     ScreeningBatch,
@@ -26,12 +28,14 @@ from src.batch.schemas import (
     BatchDetailResponse,
     BatchHitResponse,
     BatchListResponse,
+    BatchMapping,
     BatchRowResponse,
     BatchRowsResponse,
     BatchSummaryResponse,
-    ColumnMapping,
+    DataQualityFlag,
     ReviewCounts,
     StartBatchRequest,
+    SubjectGroup,
 )
 from src.config import settings
 from src.ingestion.models import SanctionEntry
@@ -161,7 +165,7 @@ async def start_batch(
         )
 
     batch.column_mapping = body.mapping.model_dump()
-    batch.suggested_mapping = suggest_mapping(batch.headers).model_dump()
+    batch.suggested_mapping = suggest_batch_mapping(batch.headers).model_dump()
     batch.status = BatchStatus.QUEUED
     batch.queued_at = datetime.now(UTC)
     await session.commit()
@@ -215,26 +219,22 @@ async def _list_versions(
 
 
 _NAME_FIELDS = frozenset({"full_name", "first_name", "last_name"})
+_GROUP_ONLY = frozenset({"label", "kind", "role"})
 
 
-def merge_reused_mapping(
-    previous: ColumnMapping,
-    previous_suggestion: ColumnMapping | None,
-    fresh: ColumnMapping,
-) -> tuple[ColumnMapping, list[str]]:
-    """
-    Fill gaps in a reused mapping with columns the suggester newly recognises.
-
-    A field the previous suggestion already proposed for the same column was
-    removed on purpose and stays unmapped. Name fields are never changed.
-    """
+def _merge_group(
+    previous: SubjectGroup,
+    previous_suggestion: SubjectGroup | None,
+    fresh: SubjectGroup,
+) -> tuple[SubjectGroup, list[str]]:
     merged = previous.model_dump()
     old = previous_suggestion.model_dump() if previous_suggestion else {}
     used = set(previous.used_columns())
     additions = []
     for field, column in fresh.model_dump().items():
         if (
-            column is None
+            field in _GROUP_ONLY
+            or column is None
             or field in _NAME_FIELDS
             or merged[field] is not None
             or column in used
@@ -244,14 +244,36 @@ def merge_reused_mapping(
         merged[field] = column
         used.add(column)
         additions.append(field)
-    return ColumnMapping.model_validate(merged), additions
+    return SubjectGroup.model_validate(merged), additions
+
+
+def merge_reused_mapping(
+    previous: BatchMapping,
+    previous_suggestion: BatchMapping | None,
+    fresh: BatchMapping,
+) -> tuple[BatchMapping, list[str]]:
+    """
+    Fill gaps in a reused single-group mapping with columns the suggester newly
+    recognises. A field the previous suggestion already proposed for the same
+    column was removed on purpose and stays unmapped. Name fields are never
+    changed. A mapping with several groups is reused as confirmed (ADR 0009).
+    """
+    single = [m for m in (previous, previous_suggestion, fresh) if m is not None]
+    if any(len(m.groups) != 1 for m in single):
+        return previous, []
+    group, additions = _merge_group(
+        previous.groups[0],
+        previous_suggestion.groups[0] if previous_suggestion else None,
+        fresh.groups[0],
+    )
+    return BatchMapping(groups=[group], context=previous.context), additions
 
 
 async def _suggestion(
     session: AsyncSession, batch: ScreeningBatch
-) -> tuple[ColumnMapping, uuid.UUID | None, list[str]]:
+) -> tuple[BatchMapping, uuid.UUID | None, list[str]]:
     """Reuse the mapping of the last started batch with the same layout."""
-    fresh = suggest_mapping(batch.headers)
+    fresh = suggest_batch_mapping(batch.headers)
     previous = (
         await session.execute(
             select(
@@ -271,9 +293,9 @@ async def _suggestion(
     if previous is None:
         return fresh, None, []
     merged, additions = merge_reused_mapping(
-        ColumnMapping.model_validate(previous.column_mapping),
+        BatchMapping.model_validate(previous.column_mapping),
         (
-            ColumnMapping.model_validate(previous.suggested_mapping)
+            BatchMapping.model_validate(previous.suggested_mapping)
             if previous.suggested_mapping
             else None
         ),
@@ -289,7 +311,7 @@ async def get_batch_detail(
     if batch is None:
         raise BatchNotFoundError
 
-    suggested: ColumnMapping | None = None
+    suggested: BatchMapping | None = None
     reused_from: uuid.UUID | None = None
     additions: list[str] = []
     preview: list[list[str]] = []
@@ -309,7 +331,14 @@ async def get_batch_detail(
 
     versions = await _list_versions(session, batch)
     review = await _review_counts(session, batch.id)
-    done = batch.screened_count + batch.skipped_count + batch.error_count
+    # Progress counts rows; the screened and skipped counters count subjects
+    pending = (
+        await session.execute(
+            select(func.count()).where(
+                BatchRow.batch_id == batch.id, BatchRow.status == RowStatus.PENDING
+            )
+        )
+    ).scalar_one()
     return BatchDetailResponse(
         **_summary_fields(batch),
         file_sha256=batch.file_sha256,
@@ -318,7 +347,7 @@ async def get_batch_detail(
         header_row=batch.header_row,
         headers=batch.headers,
         column_mapping=(
-            ColumnMapping.model_validate(batch.column_mapping)
+            BatchMapping.model_validate(batch.column_mapping)
             if batch.column_mapping
             else None
         ),
@@ -326,7 +355,7 @@ async def get_batch_detail(
         mapping_reused_from=reused_from,
         mapping_additions=additions,
         preview_rows=preview,
-        pending_count=batch.total_rows - done,
+        pending_count=pending,
         list_versions=versions,
         stale_list_warning=stale_warning(versions),
         engine_version=batch.engine_version,
@@ -388,15 +417,20 @@ async def get_rows(
     page: int,
     page_size: int,
 ) -> BatchRowsResponse:
-    if await session.get(ScreeningBatch, batch_id) is None:
+    batch = await session.get(ScreeningBatch, batch_id)
+    if batch is None:
         raise BatchNotFoundError
-
-    stmt = select(BatchRow).where(BatchRow.batch_id == batch_id)
+    labels = (
+        [g.label for g in BatchMapping.model_validate(batch.column_mapping).groups]
+        if batch.column_mapping
+        else []
+    )
+    stmt = select(BatchSubject).where(BatchSubject.batch_id == batch_id)
     if status is not None:
-        stmt = stmt.where(BatchRow.status == status)
+        stmt = stmt.where(BatchSubject.status == status)
     if only_hits:
         stmt = stmt.join(
-            ScreeningLog, ScreeningLog.id == BatchRow.screening_log_id
+            ScreeningLog, ScreeningLog.id == BatchSubject.screening_log_id
         ).where(ScreeningLog.result == MatchResult.POTENTIAL_MATCH)
     if review is not None:
         stmt = stmt.where(_review_filter(batch_id, review))
@@ -404,10 +438,14 @@ async def get_rows(
     total = (
         await session.execute(select(func.count()).select_from(stmt.subquery()))
     ).scalar_one()
-    rows = (
+    subjects = (
         (
             await session.execute(
-                stmt.order_by(BatchRow.row_number)
+                stmt.order_by(
+                    BatchSubject.row_number,
+                    BatchSubject.group_index,
+                    BatchSubject.ordinal,
+                )
                 .offset((page - 1) * page_size)
                 .limit(page_size)
             )
@@ -416,7 +454,7 @@ async def get_rows(
         .all()
     )
 
-    log_ids = [r.screening_log_id for r in rows if r.screening_log_id]
+    log_ids = [s.screening_log_id for s in subjects if s.screening_log_id]
     logs = {
         log.id: log
         for log in (
@@ -434,47 +472,78 @@ async def get_rows(
         session, (h.prior_decision_id for h in hits if h.prior_decision_id)
     )
 
-    items = []
-    for row in rows:
-        log = logs.get(row.screening_log_id) if row.screening_log_id else None
-        # Unscreened rows still hold every raw cell; never expose those
-        fields = row.cells if isinstance(row.cells, dict) else {}
-        items.append(
-            BatchRowResponse(
-                row_number=row.row_number,
-                status=row.status,
-                skip_reason=row.skip_reason,
-                fields=fields,
-                result=MatchResult(log.result).value if log else None,
-                best_score=log.best_score if log else None,
-                hits=[
-                    BatchHitResponse(
-                        hit_id=h.id,
-                        rank=h.rank,
-                        score=h.score,
-                        matched_name=h.matched_name,
-                        matched_name_kind=h.matched_name_kind,
-                        source_list=h.source_list,
-                        list_external_id=h.list_external_id,
-                        entity_type=h.entity_type,
-                        primary_name=h.primary_name,
-                        list_details=ListDetails.build(
-                            h.list_reference_number, h.list_details
-                        ),
-                        evidence=EvidenceResponse.build(
-                            evidence_for(fields, h.entity_type, h.list_details)
-                        ),
-                        **_review_fields(h, latest, priors),
-                    )
-                    for h in (log.hits if log else [])
-                ],
-            )
-        )
+    items = [
+        _row_response(subject, logs, labels, latest, priors) for subject in subjects
+    ]
     return BatchRowsResponse(items=items, total=total, page=page, page_size=page_size)
 
 
+def subject_flags(parse: dict[str, object]) -> list[DataQualityFlag]:
+    codes = parse.get("flags") or []
+    known = {f.value: f for f in Flag}
+    return [
+        DataQualityFlag(code=str(c), text=FLAG_TEXT[known[str(c)]])
+        for c in (codes if isinstance(codes, list) else [])
+        if str(c) in known
+    ]
+
+
+def _row_response(
+    subject: BatchSubject,
+    logs: dict[uuid.UUID, ScreeningLog],
+    labels: list[str],
+    latest: dict[uuid.UUID, HitDecision],
+    priors: dict[uuid.UUID, HitDecision],
+) -> BatchRowResponse:
+    log = logs.get(subject.screening_log_id) if subject.screening_log_id else None
+    fields = dict(subject.fields)
+    context = fields.pop("context", None) or {}
+    role = fields.pop("role", None)
+    original = fields.pop("original", None)
+    parse = subject.parse or {}
+    label = fields.get("group") or (
+        labels[subject.group_index] if subject.group_index < len(labels) else ""
+    )
+    notes = parse.get("notes") or []
+    return BatchRowResponse(
+        row_number=subject.row_number,
+        group_index=subject.group_index,
+        group_label=str(label),
+        ordinal=subject.ordinal,
+        status=subject.status,
+        skip_reason=subject.skip_reason,
+        fields=fields,
+        role=role,
+        original=original,
+        context={str(k): str(v) for k, v in context.items()},
+        notes=[str(n) for n in notes] if isinstance(notes, list) else [],
+        flags=subject_flags(parse),
+        result=MatchResult(log.result).value if log else None,
+        best_score=log.best_score if log else None,
+        hits=[
+            BatchHitResponse(
+                hit_id=h.id,
+                rank=h.rank,
+                score=h.score,
+                matched_name=h.matched_name,
+                matched_name_kind=h.matched_name_kind,
+                source_list=h.source_list,
+                list_external_id=h.list_external_id,
+                entity_type=h.entity_type,
+                primary_name=h.primary_name,
+                list_details=ListDetails.build(h.list_reference_number, h.list_details),
+                evidence=EvidenceResponse.build(
+                    evidence_for(fields, h.entity_type, h.list_details)
+                ),
+                **_review_fields(h, latest, priors),
+            )
+            for h in (log.hits if log else [])
+        ],
+    )
+
+
 def _review_filter(batch_id: uuid.UUID, review: ReviewFilter) -> ColumnElement[bool]:
-    log_id = BatchRow.screening_log_id
+    log_id = BatchSubject.screening_log_id
     if review == ReviewFilter.NEEDS_REVIEW:
         return log_id.in_(_rows_with_hit_status(batch_id, NEEDS_REVIEW))
     if review == ReviewFilter.PREVIOUSLY_CLEARED:

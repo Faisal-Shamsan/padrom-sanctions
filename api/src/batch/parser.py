@@ -7,7 +7,7 @@ as numbers, which naive conversion turns into "1.23e12" or "123.0".
 
 import csv
 import io
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from pathlib import PurePath
@@ -125,6 +125,67 @@ def _parse_csv(data: bytes, header_row: int, max_rows: int) -> ParsedSheet:
     return ParsedSheet(sheet_names=[], sheet_name=None, headers=headers, rows=rows)
 
 
+# (min_row, min_col, max_row, max_col), 1-based and inclusive, as in Excel
+CellRange = tuple[int, int, int, int]
+
+
+def merged_ranges(worksheet: object) -> list[CellRange]:
+    """Merged-cell ranges of a read-only worksheet.
+
+    openpyxl's streaming reader does not expose merges, so the <mergeCell>
+    elements at the end of the sheet XML are read in a second streaming pass.
+    """
+    from defusedxml.ElementTree import iterparse
+    from openpyxl.utils.cell import range_boundaries
+
+    get_source = getattr(worksheet, "_get_source", None)
+    if get_source is None:  # pragma: no cover - not a read-only worksheet
+        return []
+    ranges: list[CellRange] = []
+    with get_source() as source:
+        for _event, element in iterparse(source, events=("end",)):
+            tag = element.tag.rsplit("}", 1)[-1]
+            if tag == "mergeCell":
+                min_col, min_row, max_col, max_row = range_boundaries(
+                    element.get("ref", "")
+                )
+                if None not in (min_col, min_row, max_col, max_row):
+                    ranges.append((min_row, min_col, max_row, max_col))
+            if tag in {"c", "row", "mergeCell"}:
+                element.clear()
+    return ranges
+
+
+def fill_merged(
+    rows: Iterable[tuple[int, Iterable[object]]], ranges: list[CellRange]
+) -> Iterator[tuple[int, list[object]]]:
+    """Give every cell of a merged range the value of its top-left cell.
+
+    In Excel a merged block shows one value across all its rows and columns
+    (for example a company name beside each of its board members); the file
+    stores it only in the top-left cell.
+    """
+    pending = sorted(ranges)
+    active: list[tuple[CellRange, object]] = []
+    for number, raw in rows:
+        cells = list(raw)
+        active = [(r, v) for r, v in active if r[2] >= number]
+        while pending and pending[0][0] == number:
+            rng = pending.pop(0)
+            col = rng[1] - 1
+            active.append((rng, cells[col] if col < len(cells) else None))
+        while pending and pending[0][0] < number:  # range above the rows read
+            pending.pop(0)
+        for (_, min_col, _, max_col), value in active:
+            if value is None:
+                continue
+            if len(cells) < max_col:
+                cells.extend([None] * (max_col - len(cells)))
+            for col in range(min_col - 1, max_col):
+                cells[col] = value
+        yield number, cells
+
+
 def _parse_xlsx(
     data: bytes, sheet: str | None, header_row: int, max_rows: int
 ) -> ParsedSheet:
@@ -148,13 +209,12 @@ def _parse_xlsx(
         if sheet is not None and sheet not in sheet_names:
             raise FileRejectedError(f"The workbook has no sheet named {sheet!r}.")
         worksheet = workbook[sheet] if sheet is not None else workbook.worksheets[0]
+        raw_rows = (
+            (i, row)
+            for i, row in enumerate(worksheet.iter_rows(values_only=True), start=1)
+        )
         headers, rows = _table(
-            (
-                (i, row)
-                for i, row in enumerate(worksheet.iter_rows(values_only=True), start=1)
-            ),
-            header_row,
-            max_rows,
+            fill_merged(raw_rows, merged_ranges(worksheet)), header_row, max_rows
         )
         return ParsedSheet(
             sheet_names=sheet_names,

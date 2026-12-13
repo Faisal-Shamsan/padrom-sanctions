@@ -127,17 +127,48 @@ class BatchRow(Base):
     )
     # Row number as shown in the source file (Excel/CSV line number)
     row_number: Mapped[int] = mapped_column(Integer)
-    # Before screening: every cell as text (list). After screening: only the
-    # mapped fields (dict) — data minimisation, ADR 0005.
+    # Before screening: every cell as text (list). After screening: empty; the
+    # mapped fields live on the row's subjects (data minimisation, ADR 0009).
     cells: Mapped[Any] = mapped_column(JSONB)
     status: Mapped[str] = mapped_column(Text)
+    skip_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("batch_id", "row_number"),
+        # The worker fetches the next PENDING rows of a batch in row order
+        Index("ix_batch_row_batch_status_row", "batch_id", "status", "row_number"),
+    )
+
+
+class BatchSubject(Base):
+    """One person or entity found in a row (ADR 0009), with its own screening."""
+
+    __tablename__ = "batch_subject"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        server_default=func.gen_random_uuid(),
+    )
+    batch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("screening_batch.id", ondelete="CASCADE"),
+    )
+    row_number: Mapped[int] = mapped_column(Integer)
+    group_index: Mapped[int] = mapped_column(Integer)
+    ordinal: Mapped[int] = mapped_column(Integer)  # among the names of one cell
+    # Mapped values, context, role and the original name cell
+    fields: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    # How the name was read: {"notes": [...], "flags": [...]}
+    parse: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default="{}")
+    status: Mapped[str] = mapped_column(Text)  # SCREENED | SKIPPED
     skip_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     screening_log_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("screening_log.id"), nullable=True
     )
 
     __table_args__ = (
-        UniqueConstraint("batch_id", "row_number"),
-        # The worker fetches the next PENDING rows of a batch in row order
-        Index("ix_batch_row_batch_status_row", "batch_id", "status", "row_number"),
+        UniqueConstraint("batch_id", "row_number", "group_index", "ordinal"),
+        Index("ix_batch_subject_batch_status", "batch_id", "status"),
+        Index("ix_batch_subject_log", "screening_log_id"),
     )

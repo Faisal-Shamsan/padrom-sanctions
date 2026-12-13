@@ -28,7 +28,7 @@ from rapidfuzz.distance import JaroWinkler
 
 from src.screening.models import MatchedNameKind
 
-ENGINE_VERSION = "2.1.0"  # 2.1: normaliser v2 (ADR 0007)
+ENGINE_VERSION = "2.2.0"  # 2.2: honorifics, order-insensitive (ADR 0010)
 
 # Queries scored per cdist call. Each call allocates a few float64 matrices of
 # shape (chunk, n_names); 100 x 40k names is ~32 MB per matrix.
@@ -83,6 +83,17 @@ LEGAL_FORMS: tuple[tuple[str, ...], ...] = tuple(
 )  # fmt: skip
 
 
+# Honorifics and academic titles removed from the START of a name, as tokens
+# after folding and punctuation removal ("Prof. Dr." -> "prof dr").
+HONORIFICS: frozenset[str] = frozenset(
+    {
+        "mr", "mrs", "ms", "miss", "mx", "dr", "prof", "sir", "dame",
+        "ing", "dipl", "mag", "mgr",  # continental engineering/academic titles
+        "dl", "dna", "dnul", "dra",  # Romanian: domnul, doamna, domnișoara
+    }
+)  # fmt: skip
+
+
 def fold(text: str) -> str:
     """Remove diacritics: Ș/Ş -> S, ă -> a, ł -> l, ß -> ss, ..."""
     decomposed = unicodedata.normalize("NFKD", text)
@@ -106,27 +117,44 @@ def _strip_legal_forms(tokens: list[str]) -> list[str]:
     return tokens
 
 
+def _strip_honorifics(tokens: list[str]) -> list[str]:
+    """Drop leading honorifics ("prof dr"); at least one token always remains."""
+    while len(tokens) > 1 and tokens[0] in HONORIFICS:
+        tokens = tokens[1:]
+    return tokens
+
+
 def normalise(name: str) -> str:
     """
-    Normaliser v2 (ADR 0007), applied identically to queries and list names:
-    fold diacritics, lowercase, collapse dotted acronyms, replace punctuation with
-    spaces, collapse whitespace, and strip legal forms at the start and end.
+    Normaliser (ADR 0007, ADR 0010), applied identically to queries and list
+    names: fold diacritics, lowercase, collapse dotted acronyms, replace
+    punctuation with spaces, collapse whitespace, strip legal forms at the start
+    and end, and strip honorifics at the start.
     """
     folded = fold(name)
     collapsed = _ACRONYM.sub(lambda m: m.group(0).replace(".", ""), folded)
     stripped = re.sub(r"[^\w\s]|_", " ", collapsed)
-    return " ".join(_strip_legal_forms(stripped.split()))
+    return " ".join(_strip_honorifics(_strip_legal_forms(stripped.split())))
 
 
 def _sort_tokens(normalised: str) -> str:
     return " ".join(sorted(normalised.split()))
 
 
-def composite_score(query: str, candidate: str) -> float:
-    """Reference per-pair scorer; the vectorised path must agree with it exactly."""
+def composite_score(query: str, candidate: str, *, person: bool = False) -> float:
+    """Reference per-pair scorer; the vectorised path must agree with it exactly.
+
+    For a person on the list, word order is ignored (ADR 0010): files write
+    people surname-first or "SURNAME, Given" as often as not. Company names keep
+    their order, which carries meaning.
+    """
     jaro = JaroWinkler.similarity(query, candidate)
     tsort = fuzz.token_sort_ratio(query, candidate) / 100.0
-    return (jaro + tsort) / 2.0
+    as_written = (jaro + tsort) / 2.0
+    if not person:
+        return as_written
+    jaro_sorted = JaroWinkler.similarity(_sort_tokens(query), _sort_tokens(candidate))
+    return max(as_written, (jaro_sorted + tsort) / 2.0)
 
 
 @dataclass(frozen=True)
@@ -181,6 +209,7 @@ class NameIndex:
         self._kind: list[MatchedNameKind] = []
         self._norm: list[str] = []
         self._sorted: list[str] = []
+        person_names: list[bool] = []
         starts: list[int] = []
 
         for entry, names in entries:
@@ -197,11 +226,13 @@ class NameIndex:
                 )
                 self._norm.append(norm)
                 self._sorted.append(_sort_tokens(norm))
+                person_names.append(entry.entity_type == "PERSON")
             if len(self._norm) > first:  # skip entries with no usable name
                 starts.append(first)
                 self.entries.append(entry)
 
         self._starts = np.asarray(starts, dtype=np.intp)
+        self._person = np.asarray(person_names, dtype=bool)
 
     @classmethod
     def from_rows(
@@ -257,15 +288,29 @@ class NameIndex:
             dtype=np.float64,
             workers=-1,
         )
+        sorted_queries = [_sort_tokens(q) for q in queries]
+        jaro_sorted = process.cdist(
+            sorted_queries,
+            self._sorted,
+            scorer=JaroWinkler.similarity,
+            dtype=np.float64,
+            workers=-1,
+        )
         tsort = process.cdist(
-            [_sort_tokens(q) for q in queries],
+            sorted_queries,
             self._sorted,
             scorer=fuzz.ratio,
             dtype=np.float64,
             workers=-1,
         )
         # Same operation order as composite_score -> identical float results
-        result: npt.NDArray[np.float64] = (jaro + tsort / 100.0) / 2.0
+        tsort /= 100.0
+        as_written = (jaro + tsort) / 2.0
+        result: npt.NDArray[np.float64] = np.where(
+            self._person,
+            np.maximum(as_written, (jaro_sorted + tsort) / 2.0),
+            as_written,
+        )
         return result
 
     def _outcome(

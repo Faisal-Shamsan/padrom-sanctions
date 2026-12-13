@@ -88,6 +88,16 @@ CASES: tuple[Case, ...] = (
     Case("Dragomir Stefan", "L05", "reordered"),
     Case("Tanase Elena Mihaela", "L11", "reordered"),
     Case("Munteanu Gheorghe Vasile", "L13", "reordered"),
+    # --- honorific (title before the name, as counterparty files write it) --------
+    Case("Dr. Sergei Nikolaevich Volkov", "L02", "honorific"),
+    Case("Prof. Dr. Ivan Petrovich Kozlov", "L04", "honorific"),
+    Case("Mr. Stefan Dragomir", "L05", "honorific"),
+    Case("Dl. Gheorghe Vasile Munteanu", "L13", "honorific"),
+    # --- inverted ("SURNAME, Given names") ----------------------------------------
+    Case("VOLKOV, Sergei Nikolaevich", "L02", "inverted"),
+    Case("Kozlov, Ivan Petrovich", "L04", "inverted"),
+    Case("DRAGOMIR, Stefan", "L05", "inverted"),
+    Case("Tanase, Elena Mihaela", "L11", "inverted"),
     # --- partial (missing middle name / patronymic) ------------------------------
     Case("Ivan Kozlov", "L04", "partial"),
     Case("Dmitry Sokolov", "L12", "partial"),
@@ -157,3 +167,18 @@ RO_COMPANY_ACTIVITIES = (
     "Distributie", "Consulting", "Transport", "Agricultura",
 )  # fmt: skip
 RO_LEGAL_FORM_SPELLINGS = ("{} SRL", "{} S.R.L.", "{} SA", "S.C. {} S.R.L.")
+
+# Synthetic common European/Anglo identities for --live, the profile of board
+# members and executives of foreign (re)insurers. Presumed innocent, so any hit
+# is a false positive. Also screened in surname-first order ("Muller Thomas"),
+# as such files often write them.
+INTL_FIRST_NAMES = (
+    "Thomas", "Michael", "Andreas", "Peter", "Martin", "Christian", "Klaus",
+    "John", "David", "James", "Richard", "Pierre", "Jean", "Marco", "Anna",
+    "Maria", "Claudia", "Sophie", "Elena", "Laura",
+)  # fmt: skip
+INTL_SURNAMES = (
+    "Müller", "Schmidt", "Schneider", "Fischer", "Weber", "Meyer", "Wagner",
+    "Becker", "Smith", "Jones", "Brown", "Taylor", "Wilson", "Martin", "Bernard",
+    "Dubois", "Rossi", "Russo", "Ferrari", "Novak",
+)  # fmt: skip
