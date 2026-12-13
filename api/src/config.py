@@ -1,4 +1,13 @@
+from typing import Literal
+
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
+
+# Development defaults. In production the database password must be set and
+# must differ from this one (checked below).
+_DEV_DATABASE_URL = "postgresql+asyncpg://padrom:padrom@localhost:5432/padrom"
+_DEV_PASSWORDS = frozenset({"", "padrom", "postgres", "password", "changeme"})
 
 
 class Settings(BaseSettings):
@@ -7,10 +16,21 @@ class Settings(BaseSettings):
         extra="ignore",  # silently drop any env vars not declared here
     )
 
-    database_url: str = "postgresql+asyncpg://padrom:padrom@localhost:5432/padrom"
+    # "production" turns on the start-up checks below
+    environment: Literal["development", "production"] = "development"
+    # Secret: holds the password; never logged or shown in a repr
+    database_url: SecretStr = SecretStr(_DEV_DATABASE_URL)
     cors_origins: list[str] = ["http://localhost:3000"]
     debug: bool = False
     screening_threshold: float = 0.85
+
+    # Official list feeds (ADR 0002). Configurable so a mirror or proxy can be
+    # used; the defaults are the publishers' own addresses.
+    eu_list_url: str = (
+        "https://webgate.ec.europa.eu/fsd/fsf/public/files/xmlFullSanctionsList_1_1/"
+        "content?token=dG9rZW4tMjAxNw"
+    )
+    un_list_url: str = "https://scsanctions.un.org/resources/xml/en/consolidated.xml"
 
     # Batch screening (ADR 0005)
     batch_max_file_mb: int = 10
@@ -22,6 +42,36 @@ class Settings(BaseSettings):
     batch_unstarted_ttl_hours: int = 24  # uploaded-but-never-started batches are purged
     list_max_age_days: int = 7  # older lists produce a stale-list warning
 
+    def production_problems(self) -> list[str]:
+        """Why these settings are unsafe in production (empty when fine)."""
+        if self.environment != "production":
+            return []
+        problems = []
+        password = make_url(self.database_url.get_secret_value()).password
+        if password is None or str(password) in _DEV_PASSWORDS:
+            problems.append("DATABASE_URL uses a missing or default password")
+        if self.debug:
+            problems.append("DEBUG logs every SQL statement, with personal data")
+        if not all(
+            u.startswith("https://") for u in (self.eu_list_url, self.un_list_url)
+        ):
+            problems.append("list feed URLs must use https")
+        return problems
+
+
+class UnsafeSettingsError(RuntimeError):
+    """Raised at import; the message never contains a setting's value."""
+
+
+def _load() -> Settings:
+    loaded = Settings()
+    problems = loaded.production_problems()
+    if problems:
+        raise UnsafeSettingsError(
+            "Refusing to start in production: " + "; ".join(problems)
+        )
+    return loaded
+
 
 # Single import target throughout the codebase: `from src.config import settings`
-settings = Settings()
+settings = _load()

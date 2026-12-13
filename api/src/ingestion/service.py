@@ -8,6 +8,7 @@ import httpx
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.config import settings
 from src.ingestion.details import EntryDetails, eu_details, un_details
 from src.ingestion.models import ListSync, SanctionEntry
 from src.ingestion.schemas import (
@@ -16,12 +17,6 @@ from src.ingestion.schemas import (
     StatusResponse,
     SyncResponse,
 )
-
-EU_URL = (
-    "https://webgate.ec.europa.eu/fsd/fsf/public/files/xmlFullSanctionsList_1_1/"
-    "content?token=dG9rZW4tMjAxNw"
-)
-UN_URL = "https://scsanctions.un.org/resources/xml/en/consolidated.xml"
 
 
 class EmptyListError(Exception):
@@ -264,8 +259,8 @@ async def _sync_one_list(
 
 
 async def run_full_sync(session: AsyncSession) -> SyncResponse:
-    eu_result = await _sync_one_list(session, "EU", EU_URL, _parse_eu_xml)
-    un_result = await _sync_one_list(session, "UN", UN_URL, _parse_un_xml)
+    eu_result = await _sync_one_list(session, "EU", settings.eu_list_url, _parse_eu_xml)
+    un_result = await _sync_one_list(session, "UN", settings.un_list_url, _parse_un_xml)
     await session.commit()
 
     results = [eu_result, un_result]
