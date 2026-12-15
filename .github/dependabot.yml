@@ -1,27 +1,46 @@
-# Weekly update proposals. Minor and patch updates are grouped per ecosystem
-# so they arrive as one PR each; majors come separately.
+# Monthly update proposals. Minor and patch updates are grouped per ecosystem
+# so they arrive as one PR each; majors come separately, a few at a time.
+#
+# Runtime versions are upgraded on purpose, not by an image bump:
+# - PostgreSQL majors need a dump/restore (or pg_upgrade) of the data directory;
+# - Python is pinned to 3.12 (CLAUDE.md), so minors are a runtime change too;
+# - Node majors change the UI runtime and are moved to an LTS release by hand.
+# Patch updates of these images still come through.
 version: 2
 updates:
   - package-ecosystem: uv
     directory: /api
-    schedule: { interval: weekly }
+    schedule: { interval: monthly }
+    open-pull-requests-limit: 3
     groups:
       api-minor-patch: { update-types: [minor, patch] }
 
   - package-ecosystem: npm   # pnpm-lock.yaml is supported by the npm ecosystem
     directory: /ui
-    schedule: { interval: weekly }
+    schedule: { interval: monthly }
+    open-pull-requests-limit: 3
     groups:
       ui-minor-patch: { update-types: [minor, patch] }
 
   - package-ecosystem: docker
     directories: [/api/docker, /ui]
-    schedule: { interval: weekly }
+    schedule: { interval: monthly }
+    open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: python
+        update-types: [version-update:semver-major, version-update:semver-minor]
+      - dependency-name: node
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: docker-compose
     directory: /compose
-    schedule: { interval: weekly }
+    schedule: { interval: monthly }
+    open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: postgres
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: github-actions
     directory: /
-    schedule: { interval: weekly }
+    schedule: { interval: monthly }
+    open-pull-requests-limit: 3
