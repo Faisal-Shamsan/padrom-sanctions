@@ -1,8 +1,8 @@
 import type {
   BatchDetail,
   BatchListResponse,
+  BatchMapping,
   BatchRowsResponse,
-  ColumnMapping,
   DecisionHistoryResponse,
   DecisionRecord,
   DecisionRequest,
@@ -130,7 +130,7 @@ export async function getBatch(batchId: string): Promise<BatchDetail> {
 /** POST /v1/batch/{id}/start — confirm the mapping and queue screening. */
 export async function startBatch(
   batchId: string,
-  mapping: ColumnMapping,
+  mapping: BatchMapping,
 ): Promise<BatchDetail> {
   return request<BatchDetail>(`/v1/batch/${batchId}/start`, {
     method: "POST",

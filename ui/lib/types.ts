@@ -191,6 +191,31 @@ export interface ColumnMapping {
   national_id: number | null;
 }
 
+/** How a group's name cells are read (ADR 0009). ANY: only rules safe for both. */
+export type SubjectKind = "PERSON" | "ENTITY" | "ANY";
+
+/** One kind of subject in each row, such as board members (ADR 0009). */
+export interface SubjectGroup extends ColumnMapping {
+  label: string;
+  kind: SubjectKind;
+  /** A column holding the function; null = not in the file. */
+  role: number | null;
+}
+
+/** A column shown beside every subject of its row ("Company"). */
+export interface ContextColumn {
+  column: number;
+  label: string;
+  /** Identifies the subject, with its name, when no record ID is mapped. */
+  part_of_key: boolean;
+}
+
+/** Mapping v2 (ADR 0009). The API still accepts a flat ColumnMapping. */
+export interface BatchMapping {
+  groups: SubjectGroup[];
+  context: ContextColumn[];
+}
+
 export interface ListVersion {
   list_sync_id: string;
   source_list: string;
@@ -208,6 +233,7 @@ export interface BatchSummary {
   screened_count: number;
   skipped_count: number;
   error_count: number;
+  /** Counts subjects (ADR 0009), not rows. */
   hit_row_count: number;
   hit_count: number;
   created_by: string | null;
@@ -225,12 +251,13 @@ export interface BatchDetail extends BatchSummary {
   sheet_names: string[];
   header_row: number;
   headers: string[];
-  column_mapping: ColumnMapping | null;
-  suggested_mapping: ColumnMapping | null;
+  column_mapping: BatchMapping | null;
+  suggested_mapping: BatchMapping | null;
   mapping_reused_from: string | null;
   /** Fields added to a reused mapping because their column is newly recognised. */
-  mapping_additions: (keyof ColumnMapping)[];
+  mapping_additions: string[];
   preview_rows: string[][];
+  /** Rows not processed yet. */
   pending_count: number;
   list_versions: ListVersion[];
   stale_list_warning: string | null;
@@ -273,12 +300,42 @@ export interface BatchHit {
   prior_decision: PriorDecision | null;
 }
 
+export interface DataQualityFlag {
+  code: string;
+  text: string;
+}
+
+/** Mapped values of one subject. */
+export interface SubjectFields {
+  name?: string;
+  record_id?: string;
+  entity_type?: string;
+  date_of_birth?: string;
+  country?: string;
+  national_id?: string;
+  /** Later rows holding the same subject, screened once (ADR 0009). */
+  also_rows?: number[];
+}
+
+/** One subject of a row (ADR 0009); single-subject files have one per row. */
 export interface BatchRow {
   row_number: number;
+  group_index: number;
+  group_label: string;
+  /** Position among the names found in the same cell. */
+  ordinal: number;
   status: RowStatus;
   skip_reason: string | null;
-  /** Mapped values: name, record_id, entity_type, ... */
-  fields: Record<string, string>;
+  fields: SubjectFields;
+  /** Taken off the name cell, or from the group's role column. */
+  role: string | null;
+  /** The name cell as in the file. */
+  original: string | null;
+  /** Context column label -> value. */
+  context: Record<string, string>;
+  /** What the system did to read the name. */
+  notes: string[];
+  flags: DataQualityFlag[];
   result: "POTENTIAL_MATCH" | "NO_MATCH" | null;
   best_score: number | null;
   hits: BatchHit[];

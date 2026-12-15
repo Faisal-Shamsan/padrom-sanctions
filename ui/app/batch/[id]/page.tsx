@@ -84,7 +84,8 @@ export default function BatchDetailPage() {
 }
 
 function Progress({ batch }: { batch: BatchDetail }) {
-  const done = batch.screened_count + batch.skipped_count + batch.error_count;
+  // Progress counts rows; the screened and skipped counters count subjects
+  const done = batch.total_rows - batch.pending_count;
   const percent = batch.total_rows ? Math.round((done / batch.total_rows) * 100) : 0;
   return (
     <div className="max-w-xl space-y-2">
